@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
     name               TEXT NOT NULL,
     phone              TEXT NOT NULL UNIQUE,
     password_hash      TEXT NOT NULL,
-    role               TEXT NOT NULL DEFAULT 'farmer' 
+    role               TEXT NOT NULL DEFAULT 'farmer'
                        CHECK (role IN ('farmer', 'admin', 'operator', 'field_worker', 'lab_staff', 'advisor')),
     account_status     TEXT NOT NULL DEFAULT 'ACTIVE'
                        CHECK (account_status IN ('ACTIVE', 'UNCLAIMED', 'SUSPENDED')),
@@ -85,13 +85,21 @@ CREATE TABLE IF NOT EXISTS farm_plots (
     farmer_id          INTEGER NOT NULL,
     plot_name          TEXT NOT NULL,
     survey_number      TEXT NOT NULL,
+    hissa_number       TEXT,
     area               REAL NOT NULL CHECK (area > 0),
     area_unit          TEXT NOT NULL DEFAULT 'Acres' CHECK (area_unit IN ('Acres', 'Guntas', 'Hectares')),
-    soil_type          TEXT NOT NULL DEFAULT 'Red Sandy Loam',
+    soil_type          TEXT NOT NULL DEFAULT 'Not Sure',
     irrigation_source  TEXT NOT NULL DEFAULT 'Rainfed' CHECK (irrigation_source IN ('Rainfed', 'Borewell', 'Canal', 'Drip', 'Sprinkler', 'Well')),
+    address_line1      TEXT,
     landmark           TEXT,
+    village            TEXT,
+    hobli              TEXT,
     taluk              TEXT,
     district           TEXT,
+    state              TEXT,
+    pincode            TEXT,
+    gps_latitude       REAL,
+    gps_longitude      REAL,
     created_at         TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
     FOREIGN KEY (farmer_id) REFERENCES users (id) ON DELETE CASCADE
 );
@@ -165,14 +173,19 @@ CREATE TABLE IF NOT EXISTS appointments (
     land_details        TEXT NOT NULL,
     address             TEXT NOT NULL,
     preferred_date      TEXT NOT NULL,
-    preferred_time      TEXT NOT NULL 
+    preferred_time      TEXT NOT NULL
                         CHECK (preferred_time IN ('09:00-12:00', '14:00-17:00')),
     notes               TEXT,
-    status              TEXT NOT NULL DEFAULT 'Pending' 
+    status              TEXT NOT NULL DEFAULT 'Pending'
                         CHECK (status IN ('Pending', 'Approved', 'Rejected', 'Completed')),
-    plot_id             INTEGER,
-    delivery_address_id INTEGER,
-    created_at          TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+    plot_id                    INTEGER,
+    delivery_address_id        INTEGER,
+    report_delivery_preference TEXT NOT NULL DEFAULT 'PHYSICAL'
+                               CHECK (report_delivery_preference IN ('DIGITAL', 'PHYSICAL')),
+    preferred_delivery_date    TEXT,
+    preferred_delivery_time    TEXT
+                               CHECK (preferred_delivery_time IS NULL OR preferred_delivery_time IN ('09:00-12:00', '14:00-17:00')),
+    created_at                 TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
     updated_at          TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
     FOREIGN KEY (farmer_id) REFERENCES users (id) ON DELETE RESTRICT,
     FOREIGN KEY (plot_id) REFERENCES farm_plots (id) ON DELETE SET NULL,
@@ -189,7 +202,7 @@ CREATE TABLE IF NOT EXISTS field_visits (
     assigned_worker_id INTEGER,
     scheduled_date     TEXT NOT NULL,
     scheduled_slot     TEXT NOT NULL CHECK (scheduled_slot IN ('09:00-12:00', '14:00-17:00')),
-    visit_status       TEXT NOT NULL DEFAULT 'Scheduled' 
+    visit_status       TEXT NOT NULL DEFAULT 'Scheduled'
                        CHECK (visit_status IN ('Scheduled', 'In_Progress', 'Completed', 'Cancelled', 'Rescheduled')),
     survey_number      TEXT,
     gps_latitude       REAL,
@@ -206,20 +219,29 @@ CREATE TABLE IF NOT EXISTS field_visits (
 -- Physical sample metadata tagged with unique sample code.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS soil_samples (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    appointment_id    INTEGER NOT NULL,
-    visit_id          INTEGER,
-    sample_code       TEXT NOT NULL UNIQUE,
-    assigned_lab_id   INTEGER,
-    sampling_depth_cm REAL DEFAULT 15.0,
-    soil_appearance   TEXT,
-    sample_status     TEXT NOT NULL DEFAULT 'Collected' 
-                      CHECK (sample_status IN ('Collected', 'In_Transit', 'Received', 'Testing', 'Completed', 'Rejected')),
-    collected_at      TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
-    created_at        TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    appointment_id              INTEGER NOT NULL,
+    visit_id                    INTEGER,
+    sample_code                 TEXT NOT NULL UNIQUE,
+    assigned_lab_id             INTEGER,
+    sampling_depth_cm           REAL DEFAULT 15.0,
+    soil_appearance             TEXT,
+    sample_status               TEXT NOT NULL DEFAULT 'Collected'
+                                CHECK (sample_status IN ('Collected', 'In_Transit', 'Received', 'Testing', 'Completed', 'Rejected')),
+    collected_at                TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+    received_at                 TEXT,
+    estimated_report_date_start TEXT,
+    estimated_report_date_end   TEXT,
+    eta_status                  TEXT NOT NULL DEFAULT 'NOT_AVAILABLE'
+                                CHECK (eta_status IN ('NOT_AVAILABLE', 'ESTIMATED', 'DELAYED', 'READY')),
+    eta_note                    TEXT,
+    eta_updated_by              INTEGER,
+    eta_updated_at              TEXT,
+    created_at                  TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
     FOREIGN KEY (appointment_id) REFERENCES appointments (id) ON DELETE CASCADE,
     FOREIGN KEY (visit_id) REFERENCES field_visits (id) ON DELETE SET NULL,
-    FOREIGN KEY (assigned_lab_id) REFERENCES laboratories (id) ON DELETE SET NULL
+    FOREIGN KEY (assigned_lab_id) REFERENCES laboratories (id) ON DELETE SET NULL,
+    FOREIGN KEY (eta_updated_by) REFERENCES users (id) ON DELETE SET NULL
 );
 
 -- ============================================================================
@@ -241,17 +263,18 @@ CREATE TABLE IF NOT EXISTS soil_samples (
 --  13: REPORT_DELIVERED
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS sample_events (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    sample_id     INTEGER NOT NULL,
-    stage_number  INTEGER NOT NULL CHECK (stage_number BETWEEN 1 AND 13),
-    stage_name    TEXT NOT NULL,
-    status        TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'FAILED')),
-    actor_user_id INTEGER,
-    actor_role    TEXT NOT NULL,
-    department    TEXT NOT NULL,
-    description   TEXT NOT NULL,
-    details_json  TEXT,
-    created_at    TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    sample_id           INTEGER NOT NULL,
+    stage_number        INTEGER NOT NULL CHECK (stage_number BETWEEN 1 AND 13),
+    stage_name          TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'FAILED')),
+    actor_user_id       INTEGER,
+    actor_role          TEXT NOT NULL,
+    department          TEXT NOT NULL,
+    description         TEXT NOT NULL,
+    checkpoint_location TEXT,
+    details_json        TEXT,
+    created_at          TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
     FOREIGN KEY (sample_id) REFERENCES soil_samples (id) ON DELETE CASCADE,
     FOREIGN KEY (actor_user_id) REFERENCES users (id) ON DELETE SET NULL
 );
@@ -277,7 +300,7 @@ CREATE TABLE IF NOT EXISTS lab_test_assays (
     n_rating             TEXT NOT NULL,
     p_rating             TEXT NOT NULL,
     k_rating             TEXT NOT NULL,
-    lab_status           TEXT NOT NULL DEFAULT 'Submitted' 
+    lab_status           TEXT NOT NULL DEFAULT 'Submitted'
                          CHECK (lab_status IN ('Draft', 'Submitted', 'Authorized', 'Rejected')),
     authorized_by_user_id INTEGER,
     authorized_at        TEXT,
@@ -307,10 +330,17 @@ CREATE TABLE IF NOT EXISTS reports (
     assay_id          INTEGER,
     authorized_by     INTEGER,
     authorized_at     TEXT,
+    approval_status   TEXT NOT NULL DEFAULT 'Approved'
+                      CHECK (approval_status IN ('Pending_Review', 'Approved', 'Rejected')),
+    reviewed_by_user_id INTEGER,
+    reviewed_at       TEXT,
+    rejection_reason  TEXT,
+    lab_notes         TEXT,
     FOREIGN KEY (appointment_id) REFERENCES appointments (id) ON DELETE RESTRICT,
     FOREIGN KEY (uploaded_by) REFERENCES users (id) ON DELETE RESTRICT,
     FOREIGN KEY (assay_id) REFERENCES lab_test_assays (id) ON DELETE SET NULL,
-    FOREIGN KEY (authorized_by) REFERENCES users (id) ON DELETE SET NULL
+    FOREIGN KEY (authorized_by) REFERENCES users (id) ON DELETE SET NULL,
+    FOREIGN KEY (reviewed_by_user_id) REFERENCES users (id) ON DELETE SET NULL
 );
 
 -- ============================================================================
@@ -326,7 +356,7 @@ CREATE TABLE IF NOT EXISTS report_dispatches (
     delivery_address_snapshot  TEXT NOT NULL,
     courier_service            TEXT NOT NULL DEFAULT 'India Post Speed Post',
     tracking_number            TEXT,
-    dispatch_status            TEXT NOT NULL DEFAULT 'Queued' 
+    dispatch_status            TEXT NOT NULL DEFAULT 'Queued'
                                CHECK (dispatch_status IN ('Queued', 'Printed', 'Dispatched', 'Delivered', 'Returned')),
     dispatched_at              TEXT,
     delivered_at               TEXT,
@@ -344,11 +374,16 @@ CREATE TABLE IF NOT EXISTS expert_consultations (
     farmer_id            INTEGER NOT NULL,
     plot_id              INTEGER,
     report_id            INTEGER,
-    category             TEXT NOT NULL 
+    harvest_id              INTEGER,
+    pasted_report_text      TEXT,
+    attachment_filename     TEXT,
+    attachment_storage_path TEXT,
+    attachment_size_bytes   INTEGER,
+    category                TEXT NOT NULL
                          CHECK (category IN ('Crop Recommendation', 'Soil Health', 'Pest Control', 'Fertilizer Application', 'Irrigation', 'General Advice')),
     subject              TEXT NOT NULL,
     question_text        TEXT NOT NULL,
-    status               TEXT NOT NULL DEFAULT 'OPEN' 
+    status               TEXT NOT NULL DEFAULT 'OPEN'
                          CHECK (status IN ('OPEN', 'IN_REVIEW', 'ANSWERED', 'CLOSED')),
     assigned_advisor_id  INTEGER,
     created_at           TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
@@ -356,6 +391,7 @@ CREATE TABLE IF NOT EXISTS expert_consultations (
     FOREIGN KEY (farmer_id) REFERENCES users (id) ON DELETE CASCADE,
     FOREIGN KEY (plot_id) REFERENCES farm_plots (id) ON DELETE SET NULL,
     FOREIGN KEY (report_id) REFERENCES reports (id) ON DELETE SET NULL,
+    FOREIGN KEY (harvest_id) REFERENCES harvest_records (id) ON DELETE SET NULL,
     FOREIGN KEY (assigned_advisor_id) REFERENCES users (id) ON DELETE SET NULL
 );
 
@@ -409,3 +445,9 @@ CREATE INDEX IF NOT EXISTS idx_sales_records_crop ON sales_records (crop_record_
 CREATE INDEX IF NOT EXISTS idx_consultations_farmer ON expert_consultations (farmer_id);
 CREATE INDEX IF NOT EXISTS idx_consultations_status ON expert_consultations (status);
 CREATE INDEX IF NOT EXISTS idx_dispatch_status ON report_dispatches (dispatch_status);
+CREATE INDEX IF NOT EXISTS idx_lab_assays_sample ON lab_test_assays (sample_id);
+CREATE INDEX IF NOT EXISTS idx_consultation_messages_cid ON consultation_messages (consultation_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_addresses_farmer ON farmer_delivery_addresses (farmer_id);
+CREATE INDEX IF NOT EXISTS idx_operator_audit_actor ON operator_audit_logs (actor_user_id);
+CREATE INDEX IF NOT EXISTS idx_consultations_harvest ON expert_consultations (harvest_id);
+CREATE INDEX IF NOT EXISTS idx_reports_approval_status ON reports (approval_status);

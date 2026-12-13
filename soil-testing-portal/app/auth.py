@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import secrets
 from datetime import datetime, timezone, timedelta
@@ -64,7 +65,9 @@ def verify_csrf_token():
         # Check X-CSRF-Token header first, then JSON body, then form data
         provided_token = request.headers.get("X-CSRF-Token")
         if not provided_token and request.is_json:
-            provided_token = request.get_json(silent=True, cache=True).get("_csrf_token") if request.get_json(silent=True) else None
+            json_body = request.get_json(silent=True, cache=True)
+            if isinstance(json_body, dict):
+                provided_token = json_body.get("_csrf_token")
         if not provided_token and request.form:
             provided_token = request.form.get("_csrf_token")
 
@@ -94,12 +97,12 @@ def get_current_user():
 
         db = get_db()
         user = db.execute(
-            "SELECT id, name, phone, role, account_status, preferred_language, created_at FROM users WHERE id = ?",
+            "SELECT id, name, phone, role, account_status, preferred_language, assigned_lab_id, created_at FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
 
-        if user is None:
-            # Stale session referencing a deleted or non-existent user
+        if user is None or user["account_status"] == "SUSPENDED":
+            # Stale session or suspended account
             session.clear()
             g.current_user = None
             return None
@@ -370,15 +373,17 @@ def register():
 
     # 5. Hash password and insert user with hardcoded role='farmer'
     # Any client-supplied 'role' in data is completely ignored
+    raw_lang = data.get("preferred_language", "en")
+    preferred_language = raw_lang.strip().lower() if isinstance(raw_lang, str) and raw_lang.strip().lower() in ("en", "kn") else "en"
     password_hash = generate_password_hash(password)
 
     with db:
         cursor = db.execute(
             """
-            INSERT INTO users (name, phone, password_hash, role, account_status)
-            VALUES (?, ?, ?, 'farmer', 'ACTIVE')
+            INSERT INTO users (name, phone, password_hash, role, account_status, preferred_language)
+            VALUES (?, ?, ?, 'farmer', 'ACTIVE', ?)
             """,
-            (clean_name, clean_phone, password_hash),
+            (clean_name, clean_phone, password_hash, preferred_language),
         )
         user_id = cursor.lastrowid
 
@@ -390,6 +395,7 @@ def register():
             "name": clean_name,
             "phone": clean_phone,
             "role": "farmer",
+            "preferred_language": preferred_language,
         }
     }), 201
 
@@ -432,7 +438,7 @@ def login():
 
     db = get_db()
     user = db.execute(
-        "SELECT id, name, phone, password_hash, role, account_status FROM users WHERE phone = ?",
+        "SELECT id, name, phone, password_hash, role, account_status, preferred_language FROM users WHERE phone = ?",
         (clean_phone,),
     ).fetchone()
 
@@ -484,6 +490,7 @@ def login():
             "name": user["name"],
             "phone": user["phone"],
             "role": user["role"],
+            "preferred_language": user["preferred_language"] or "en",
         }
     }), 200
 
@@ -524,14 +531,83 @@ def me():
             "phone": user["phone"],
             "role": user["role"],
             "account_status": user["account_status"],
-            "preferred_language": user["preferred_language"],
+            "preferred_language": user["preferred_language"] or "en",
         }
+    }), 200
+
+
+SUPPORTED_LANGUAGES = ("en", "kn")
+
+
+@auth_bp.route("/language", methods=["PUT", "PATCH"])
+@login_required
+def update_language():
+    """
+    Saves the authenticated user's preferred interface language.
+    Allowed values: 'en' (English), 'kn' (Kannada).
+    """
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
+        return error_response(
+            code="MALFORMED_REQUEST",
+            message="Request body must be a valid JSON object.",
+            status_code=400,
+        )
+
+    raw_lang = data.get("preferred_language")
+    lang = raw_lang.strip().lower() if isinstance(raw_lang, str) else ""
+    if lang not in SUPPORTED_LANGUAGES:
+        return error_response(
+            code="VALIDATION_ERROR",
+            message="Invalid language selection. Supported languages: en, kn.",
+            status_code=400,
+            details={"field": "preferred_language", "supported": list(SUPPORTED_LANGUAGES)},
+        )
+
+    user = get_current_user()
+    db = get_db()
+    with db:
+        db.execute(
+            "UPDATE users SET preferred_language = ? WHERE id = ?",
+            (lang, user["id"]),
+        )
+
+    return jsonify({
+        "status": "success",
+        "message": "Language preference updated.",
+        "preferred_language": lang,
     }), 200
 
 
 # ============================================================================
 # ACCOUNT ACTIVATION (CLAIM) FOR ASSISTED REGISTRATIONS
 # ============================================================================
+
+def _dispatch_sms_otp(phone_number, otp, is_production=False, sms_provider=""):
+    """
+    Clean SMS provider integration boundary for OTP delivery.
+    - Preserves zero-cost local/demo mode without claiming real SMS delivery.
+    - Never logs plaintext OTPs when production mode or an SMS provider is active.
+    """
+    if sms_provider:
+        current_app.logger.info(
+            "[SMS GATEWAY:%s] Verification OTP dispatched to %s (content hidden)",
+            sms_provider,
+            phone_number,
+        )
+        return {
+            "dispatched": True,
+            "message": "Activation code sent via SMS. Please enter the OTP to set your password.",
+        }
+
+    if not is_production:
+        current_app.logger.info(f"[SMS GATEWAY MOCK] Verification OTP for {phone_number}: {otp}")
+
+    return {
+        "dispatched": False,
+        "message": "Activation code generated in local/test mode (SMS gateway not configured).",
+    }
+
 
 @auth_bp.route("/claim/initiate", methods=["POST"])
 def claim_initiate():
@@ -596,18 +672,30 @@ def claim_initiate():
             (user["id"], claim_token_hash, otp_hash, expires_at),
         )
 
-    if current_app.config.get("FLASK_ENV") == "production":
-        current_app.logger.info(f"[SMS GATEWAY] Verification OTP dispatched to {clean_phone} (content hidden in production)")
-    else:
-        current_app.logger.info(f"[SMS GATEWAY MOCK] Verification OTP for {clean_phone}: {otp}")
+    is_production = bool(
+        current_app.config.get("PRODUCTION")
+        or os.environ.get("FLASK_ENV") == "production"
+        or os.environ.get("APP_ENV") == "production"
+    )
+    sms_provider = (current_app.config.get("SMS_PROVIDER") or os.environ.get("SMS_PROVIDER") or "").strip()
+
+    if is_production and not sms_provider:
+        return error_response(
+            code="SMS_NOT_CONFIGURED",
+            message="SMS delivery provider is not configured. Please contact an administrator or service desk operator.",
+            status_code=503,
+        )
+
+    delivery = _dispatch_sms_otp(clean_phone, otp, is_production=is_production, sms_provider=sms_provider)
 
     response_payload = {
         "status": "success",
-        "message": "Activation code sent via SMS. Please enter the OTP to set your password.",
+        "message": delivery["message"],
+        "sms_dispatched": delivery["dispatched"],
         "claim_token": claim_token,
     }
     # In test environments, provide otp_preview for programmatic verification
-    if current_app.config.get("TESTING"):
+    if current_app.config.get("TESTING") and not is_production:
         response_payload["otp_preview"] = otp
 
     return jsonify(response_payload), 200

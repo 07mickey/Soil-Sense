@@ -1,7 +1,7 @@
 [project]
-name = "namma-bele"
+name = "soil-sense"
 version = "1.0.0"
-description = "NAMMA BELE (ನಮ್ಮ ಬೆಳೆ) - Community Soil Testing & Advisory Platform"
+description = "SOIL SENSE - Community Soil Testing & Advisory Platform"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -10,4 +10,7 @@ dependencies = [
 
 [tool.vercel]
 entrypoint = "run:app"
+
+[tool.pyrefly]
+search-path = ["soil-testing-portal"]
 

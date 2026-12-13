@@ -43,12 +43,14 @@ def get_csrf(client):
     return res.get_json()["csrf_token"]
 
 
-def create_user(app, name, phone, role="farmer"):
+def create_user(app, name, phone, role="farmer", assigned_lab_id=None):
+    if assigned_lab_id is None and role == "lab_staff":
+        assigned_lab_id = 1
     with app.app_context():
         db = get_db()
         cur = db.execute(
-            "INSERT INTO users (name, phone, password_hash, role) VALUES (?, ?, ?, ?)",
-            (name, phone, generate_password_hash("Password123"), role),
+            "INSERT INTO users (name, phone, password_hash, role, assigned_lab_id) VALUES (?, ?, ?, ?, ?)",
+            (name, phone, generate_password_hash("Password123"), role, assigned_lab_id),
         )
         db.commit()
         return cur.lastrowid

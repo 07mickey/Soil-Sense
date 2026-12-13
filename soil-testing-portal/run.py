@@ -33,7 +33,7 @@ if __name__ == "__main__":
         finally:
             test_sock.close()
 
-    print(f"Starting NAMMA BELE backend on http://127.0.0.1:{port} (debug={debug_mode}, demo={app.config.get('DEMO_MODE')})")
+    print(f"Starting SOIL SENSE backend on http://127.0.0.1:{port} (debug={debug_mode}, demo={app.config.get('DEMO_MODE')})")
     app.run(host="127.0.0.1", port=port, debug=debug_mode)
 
 

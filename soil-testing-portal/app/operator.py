@@ -200,8 +200,9 @@ def search_farmers():
 @operator_required
 def assisted_book_appointment():
     """
-    Operator books an appointment on behalf of a farmer.
-    Accepts farmer_id, plot_id or land_details, address or delivery_address_id, date, and slot.
+    Operator submits a soil-testing request on behalf of a farmer.
+    Requests enter the normal administrator review workflow (status='Pending')
+    and are never auto-approved or auto-assigned by an operator.
     """
     data = request.get_json(silent=True)
     if not data or not isinstance(data, dict):
@@ -212,18 +213,24 @@ def assisted_book_appointment():
         return error_response("VALIDATION_ERROR", "farmer_id is required.", 400, {"field": "farmer_id"})
 
     preferred_date = data.get("preferred_date", "").strip()
-    if not preferred_date or not DATE_REGEX.match(preferred_date):
+    if preferred_date and not DATE_REGEX.match(preferred_date):
         return error_response("VALIDATION_ERROR", "Valid preferred_date (YYYY-MM-DD) is required.", 400, {"field": "preferred_date"})
+    if not preferred_date:
+        preferred_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     preferred_time = data.get("preferred_time", "09:00-12:00").strip()
     if preferred_time not in ("09:00-12:00", "14:00-17:00"):
         return error_response("VALIDATION_ERROR", "preferred_time must be '09:00-12:00' or '14:00-17:00'.", 400)
 
+    report_pref = str(data.get("report_delivery_preference") or "DIGITAL").strip().upper()
+    if report_pref not in ("DIGITAL", "PHYSICAL"):
+        return error_response("VALIDATION_ERROR", "report_delivery_preference must be DIGITAL or PHYSICAL.", 400)
+
     land_details = data.get("land_details", "").strip()
     plot_id = data.get("plot_id")
     address = data.get("address", "").strip()
     delivery_address_id = data.get("delivery_address_id")
-    notes = data.get("notes", "Assisted booking via service operator").strip()
+    notes = data.get("notes", "Assisted request via service operator").strip()
 
     db = get_db()
     farmer = db.execute("SELECT id, name, phone FROM users WHERE id = ? AND role = 'farmer'", (farmer_id,)).fetchone()
@@ -237,7 +244,7 @@ def assisted_book_appointment():
             land_details = f"Plot: {plot['plot_name']} (Survey #{plot['survey_number']}, {plot['area']} {plot['area_unit']}, Soil: {plot['soil_type']})"
 
     if not land_details:
-        land_details = f"Assisted booking for farmer {farmer['name']} (Survey details pending verification)"
+        land_details = f"Assisted request for farmer {farmer['name']} (Survey details pending verification)"
 
     # Resolve delivery address
     if delivery_address_id:
@@ -246,7 +253,6 @@ def assisted_book_appointment():
             address = f"{addr['house_details']}, {addr['street_or_village']}, {addr['taluk']}, {addr['district']} - {addr['pincode']}"
 
     if not address:
-        # Check if farmer has default address
         addr = db.execute("SELECT * FROM farmer_delivery_addresses WHERE farmer_id = ? AND is_default = 1", (farmer_id,)).fetchone()
         if addr:
             address = f"{addr['house_details']}, {addr['street_or_village']}, {addr['taluk']}, {addr['district']} - {addr['pincode']}"
@@ -259,23 +265,15 @@ def assisted_book_appointment():
             """
             INSERT INTO appointments (
                 farmer_id, land_details, address, preferred_date, preferred_time, notes, status,
-                plot_id, delivery_address_id
-            ) VALUES (?, ?, ?, ?, ?, ?, 'Approved', ?, ?)
+                plot_id, delivery_address_id, report_delivery_preference
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)
             """,
-            (farmer_id, land_details, address, preferred_date, preferred_time, notes, plot_id, delivery_address_id),
+            (farmer_id, land_details, address, preferred_date, preferred_time, notes, plot_id, delivery_address_id, report_pref),
         )
         appointment_id = cursor.lastrowid
 
-        # Automatically schedule field visit
-        db.execute(
-            """
-            INSERT OR REPLACE INTO field_visits (appointment_id, scheduled_date, scheduled_slot, visit_status)
-            VALUES (?, ?, ?, 'Scheduled')
-            """,
-            (appointment_id, preferred_date, preferred_time),
-        )
-
-        # Generate soil sample and record initial stages
+        # Generate tracking record with initial submission stage only.
+        # Admin must review, approve, and assign the field worker.
         sample = get_or_create_soil_sample(db, appointment_id)
         record_sample_event(
             db,
@@ -283,63 +281,119 @@ def assisted_book_appointment():
             stage_number=1,
             status="COMPLETED",
             actor_user_id=g.current_user["id"],
-            actor_role="operator",
+            actor_role=g.current_user["role"],
             department="Customer Service",
-            description=f"Assisted appointment booked by operator for {farmer['name']}.",
-        )
-        record_sample_event(
-            db,
-            sample_id=sample["id"],
-            stage_number=2,
-            status="COMPLETED",
-            actor_user_id=g.current_user["id"],
-            actor_role="operator",
-            department="Operations Planning",
-            description=f"Appointment automatically confirmed for {preferred_date} ({preferred_time}).",
-        )
-        record_sample_event(
-            db,
-            sample_id=sample["id"],
-            stage_number=4,
-            status="COMPLETED",
-            actor_user_id=g.current_user["id"],
-            actor_role="operator",
-            department="Field Operations",
-            description=f"Field visit scheduled for {preferred_date} slot {preferred_time}.",
+            description=f"Assisted soil-testing request submitted by operator for {farmer['name']}. Awaiting administrator review.",
         )
 
         log_operator_action(
             db,
-            action="ASSISTED_APPOINTMENT_BOOKED",
+            action="ASSISTED_APPOINTMENT_REQUESTED",
             target_type="appointment",
             target_id=appointment_id,
-            details={"farmer_id": farmer_id, "date": preferred_date, "slot": preferred_time},
+            details={"farmer_id": farmer_id, "date": preferred_date, "slot": preferred_time, "report_delivery_preference": report_pref},
         )
 
     return jsonify({
         "status": "success",
-        "message": f"Appointment booked and confirmed for {farmer['name']}.",
+        "message": f"Assisted soil-testing request submitted for {farmer['name']}. Awaiting administrator review.",
         "appointment_id": appointment_id,
         "sample_code": sample["sample_code"],
-        "status": "Approved",
+        "appointment_status": "Pending",
+    }), 201
+
+
+@operator_bp.route("/farmers/<int:farmer_id>/plots", methods=["POST"])
+@operator_required
+def assisted_create_plot(farmer_id):
+    """Operator adds a farm plot for an assisted farmer."""
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
+        return error_response("MALFORMED_REQUEST", "Request body must be a valid JSON object.", 400)
+
+    db = get_db()
+    farmer = db.execute("SELECT id, name FROM users WHERE id = ? AND role = 'farmer'", (farmer_id,)).fetchone()
+    if not farmer:
+        return error_response("NOT_FOUND", "Farmer not found.", 404)
+
+    plot_name = str(data.get("plot_name") or "").strip()
+    survey_number = str(data.get("survey_number") or "").strip()
+    if not plot_name or not survey_number:
+        return error_response("VALIDATION_ERROR", "Plot name and survey number are required.", 400)
+
+    try:
+        area = float(data.get("area"))
+        if area <= 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return error_response("VALIDATION_ERROR", "Area must be a positive number.", 400, {"field": "area"})
+
+    area_unit = str(data.get("area_unit") or "Acres").strip()
+    soil_type = str(data.get("soil_type") or "Not Sure").strip()
+    village = str(data.get("village") or "").strip()
+    taluk = str(data.get("taluk") or "").strip()
+    district = str(data.get("district") or "").strip()
+    state = str(data.get("state") or "Karnataka").strip()
+    pincode = str(data.get("pincode") or "").strip()
+    hissa_number = str(data.get("hissa_number") or "").strip()
+    address_line1 = str(data.get("address_line1") or "").strip()
+
+    with db:
+        cursor = db.execute(
+            """
+            INSERT INTO farm_plots (
+                farmer_id, plot_name, survey_number, hissa_number, area, area_unit,
+                soil_type, address_line1, village, taluk, district, state, pincode
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (farmer_id, plot_name, survey_number, hissa_number, area, area_unit, soil_type, address_line1, village, taluk, district, state, pincode),
+        )
+        plot_id = cursor.lastrowid
+        log_operator_action(
+            db,
+            action="ASSISTED_PLOT_CREATED",
+            target_type="farm_plot",
+            target_id=plot_id,
+            details={"farmer_id": farmer_id, "plot_name": plot_name, "survey_number": survey_number},
+        )
+
+    return jsonify({
+        "status": "success",
+        "message": f"Farm plot '{plot_name}' added for {farmer['name']}.",
+        "plot_id": plot_id,
     }), 201
 
 
 @operator_bp.route("/audit-logs", methods=["GET"])
 @operator_required
 def get_audit_logs():
-    """Returns recent operator audit events."""
+    """Returns operator audit events scoped to the current operator (all for admin)."""
     db = get_db()
-    rows = db.execute(
-        """
-        SELECT l.id, l.actor_user_id, u.name AS actor_name, l.actor_role,
-               l.action, l.target_entity_type, l.target_entity_id, l.details_json, l.ip_address, l.created_at
-        FROM operator_audit_logs l
-        LEFT JOIN users u ON l.actor_user_id = u.id
-        ORDER BY l.id DESC
-        LIMIT 50
-        """
-    ).fetchall()
+    actor = g.current_user
+    if actor["role"] == "admin":
+        rows = db.execute(
+            """
+            SELECT l.id, l.actor_user_id, u.name AS actor_name, l.actor_role,
+                   l.action, l.target_entity_type, l.target_entity_id, l.details_json, l.ip_address, l.created_at
+            FROM operator_audit_logs l
+            LEFT JOIN users u ON l.actor_user_id = u.id
+            ORDER BY l.id DESC
+            LIMIT 50
+            """
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """
+            SELECT l.id, l.actor_user_id, u.name AS actor_name, l.actor_role,
+                   l.action, l.target_entity_type, l.target_entity_id, l.details_json, l.ip_address, l.created_at
+            FROM operator_audit_logs l
+            LEFT JOIN users u ON l.actor_user_id = u.id
+            WHERE l.actor_user_id = ?
+            ORDER BY l.id DESC
+            LIMIT 50
+            """,
+            (actor["id"],),
+        ).fetchall()
 
     logs = []
     for r in rows:

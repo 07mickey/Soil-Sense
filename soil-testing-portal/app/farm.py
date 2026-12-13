@@ -9,6 +9,18 @@ VALID_SEASONS = ("Kharif", "Rabi", "Zaid", "Summer", "Perennial")
 VALID_AREA_UNITS = ("Acres", "Guntas", "Hectares")
 VALID_IRRIGATION = ("Rainfed", "Borewell", "Canal", "Drip", "Sprinkler", "Well")
 VALID_QUANTITY_UNITS = ("Quintals", "Kg", "Tonnes", "Bags")
+VALID_QUALITY_GRADES = ("Grade A", "Grade B", "Grade C", "Standard")
+VALID_PAYMENT_STATUSES = ("Received", "Pending", "Partial")
+MASS_UNIT_TO_KG = {"Kg": 1.0, "Quintals": 100.0, "Tonnes": 1000.0}
+
+
+def convert_quantity(qty, from_unit, to_unit):
+    """Converts compatible mass units (Kg, Quintals, Tonnes); returns None for incompatible units like Bags."""
+    if from_unit == to_unit:
+        return float(qty)
+    if from_unit in MASS_UNIT_TO_KG and to_unit in MASS_UNIT_TO_KG:
+        return round(float(qty) * MASS_UNIT_TO_KG[from_unit] / MASS_UNIT_TO_KG[to_unit], 4)
+    return None
 
 
 def standardize_crop_name(name):
@@ -52,8 +64,9 @@ def list_plots():
     db = get_db()
     rows = db.execute(
         """
-        SELECT id, farmer_id, plot_name, survey_number, area, area_unit,
-               soil_type, irrigation_source, landmark, taluk, district, created_at
+        SELECT id, farmer_id, plot_name, survey_number, hissa_number, area, area_unit,
+               soil_type, irrigation_source, address_line1, landmark, village, hobli,
+               taluk, district, state, pincode, gps_latitude, gps_longitude, created_at
         FROM farm_plots
         WHERE farmer_id = ?
         ORDER BY id DESC
@@ -73,14 +86,45 @@ def create_plot():
         return error_response("FORBIDDEN", "Unauthorized or missing farmer ID.", 403)
 
     data = request.get_json(silent=True) or {}
-    plot_name = data.get("plot_name", "").strip()
-    survey_number = data.get("survey_number", "").strip()
-    area_unit = data.get("area_unit", "Acres").strip()
-    soil_type = data.get("soil_type", "Red Sandy Loam").strip()
-    irrigation_source = data.get("irrigation_source", "Rainfed").strip()
-    landmark = data.get("landmark", "").strip()
-    taluk = data.get("taluk", "").strip()
-    district = data.get("district", "").strip()
+    plot_name = str(data.get("plot_name") or "").strip()
+    survey_number = str(data.get("survey_number") or "").strip()
+    hissa_number = str(data.get("hissa_number") or "").strip() or None
+    area_unit = str(data.get("area_unit") or "Acres").strip()
+    soil_type = str(data.get("soil_type") or "Not Sure").strip() or "Not Sure"
+    irrigation_source = str(data.get("irrigation_source") or "Rainfed").strip()
+    address_line1 = str(data.get("address_line1") or "").strip()
+    landmark = str(data.get("landmark") or "").strip()
+    village = str(data.get("village") or "").strip()
+    hobli = str(data.get("hobli") or "").strip()
+    taluk = str(data.get("taluk") or "").strip()
+    district = str(data.get("district") or "").strip()
+    state = str(data.get("state") or "").strip()
+    pincode = str(data.get("pincode") or "").strip()
+
+    if pincode and not (pincode.isdigit() and len(pincode) == 6):
+        return error_response("VALIDATION_ERROR", "PIN Code must be a 6-digit number.", 400, {"field": "pincode"})
+
+    gps_lat = data.get("gps_latitude")
+    gps_lng = data.get("gps_longitude")
+    if gps_lat not in (None, ""):
+        try:
+            gps_lat = float(gps_lat)
+            if gps_lat < -90 or gps_lat > 90:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return error_response("VALIDATION_ERROR", "GPS latitude must be between -90 and 90.", 400, {"field": "gps_latitude"})
+    else:
+        gps_lat = None
+
+    if gps_lng not in (None, ""):
+        try:
+            gps_lng = float(gps_lng)
+            if gps_lng < -180 or gps_lng > 180:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return error_response("VALIDATION_ERROR", "GPS longitude must be between -180 and 180.", 400, {"field": "gps_longitude"})
+    else:
+        gps_lng = None
 
     if not plot_name:
         return error_response("VALIDATION_ERROR", "Plot name is required.", 400, {"field": "plot_name"})
@@ -102,10 +146,18 @@ def create_plot():
     with db:
         cur = db.execute(
             """
-            INSERT INTO farm_plots (farmer_id, plot_name, survey_number, area, area_unit, soil_type, irrigation_source, landmark, taluk, district)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO farm_plots (
+                farmer_id, plot_name, survey_number, hissa_number, area, area_unit,
+                soil_type, irrigation_source, address_line1, landmark, village, hobli,
+                taluk, district, state, pincode, gps_latitude, gps_longitude
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (farmer_id, plot_name, survey_number, area, area_unit, soil_type, irrigation_source, landmark, taluk, district),
+            (
+                farmer_id, plot_name, survey_number, hissa_number, area, area_unit,
+                soil_type, irrigation_source, address_line1, landmark, village, hobli,
+                taluk, district, state, pincode, gps_lat, gps_lng,
+            ),
         )
         plot_id = cur.lastrowid
 
@@ -117,10 +169,21 @@ def create_plot():
             "farmer_id": farmer_id,
             "plot_name": plot_name,
             "survey_number": survey_number,
+            "hissa_number": hissa_number,
             "area": area,
             "area_unit": area_unit,
             "soil_type": soil_type,
             "irrigation_source": irrigation_source,
+            "address_line1": address_line1,
+            "landmark": landmark,
+            "village": village,
+            "hobli": hobli,
+            "taluk": taluk,
+            "district": district,
+            "state": state,
+            "pincode": pincode,
+            "gps_latitude": gps_lat,
+            "gps_longitude": gps_lng,
         }
     }), 201
 
@@ -135,25 +198,84 @@ def update_plot(plot_id):
         return error_response("NOT_FOUND", "Plot not found.", 404)
 
     user = g.current_user
-    if user["role"] == "farmer" and plot["farmer_id"] != user["id"]:
+    if user["role"] not in ("admin", "operator") and not (user["role"] == "farmer" and plot["farmer_id"] == user["id"]):
         return error_response("FORBIDDEN", "Unauthorized access to this plot.", 403)
 
     data = request.get_json(silent=True) or {}
-    plot_name = data.get("plot_name", plot["plot_name"]).strip()
-    survey_number = data.get("survey_number", plot["survey_number"]).strip()
-    area = float(data.get("area", plot["area"]))
-    area_unit = data.get("area_unit", plot["area_unit"]).strip()
-    soil_type = data.get("soil_type", plot["soil_type"]).strip()
-    irrigation_source = data.get("irrigation_source", plot["irrigation_source"]).strip()
+    plot_name = str(data.get("plot_name") if data.get("plot_name") is not None else plot["plot_name"]).strip()
+    survey_number = str(data.get("survey_number") if data.get("survey_number") is not None else plot["survey_number"]).strip()
+    hissa_number = (
+        str(data.get("hissa_number")).strip() or None
+        if "hissa_number" in data and data.get("hissa_number") is not None
+        else plot["hissa_number"]
+    )
+    area_unit = str(data.get("area_unit") if data.get("area_unit") is not None else plot["area_unit"]).strip()
+    soil_type = str(data.get("soil_type") if data.get("soil_type") is not None else plot["soil_type"]).strip() or "Not Sure"
+    irrigation_source = str(data.get("irrigation_source") if data.get("irrigation_source") is not None else plot["irrigation_source"]).strip()
+    address_line1 = str(data.get("address_line1") if data.get("address_line1") is not None else (plot["address_line1"] or "")).strip()
+    landmark = str(data.get("landmark") if data.get("landmark") is not None else (plot["landmark"] or "")).strip()
+    village = str(data.get("village") if data.get("village") is not None else (plot["village"] or "")).strip()
+    hobli = str(data.get("hobli") if data.get("hobli") is not None else (plot["hobli"] or "")).strip()
+    taluk = str(data.get("taluk") if data.get("taluk") is not None else (plot["taluk"] or "")).strip()
+    district = str(data.get("district") if data.get("district") is not None else (plot["district"] or "")).strip()
+    state = str(data.get("state") if data.get("state") is not None else (plot["state"] or "")).strip()
+    pincode = str(data.get("pincode") if data.get("pincode") is not None else (plot["pincode"] or "")).strip()
+
+    if pincode and not (pincode.isdigit() and len(pincode) == 6):
+        return error_response("VALIDATION_ERROR", "PIN Code must be a 6-digit number.", 400, {"field": "pincode"})
+
+    gps_lat = data.get("gps_latitude") if "gps_latitude" in data else plot["gps_latitude"]
+    gps_lng = data.get("gps_longitude") if "gps_longitude" in data else plot["gps_longitude"]
+    if gps_lat not in (None, ""):
+        try:
+            gps_lat = float(gps_lat)
+            if gps_lat < -90 or gps_lat > 90:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return error_response("VALIDATION_ERROR", "GPS latitude must be between -90 and 90.", 400, {"field": "gps_latitude"})
+    else:
+        gps_lat = None
+    if gps_lng not in (None, ""):
+        try:
+            gps_lng = float(gps_lng)
+            if gps_lng < -180 or gps_lng > 180:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return error_response("VALIDATION_ERROR", "GPS longitude must be between -180 and 180.", 400, {"field": "gps_longitude"})
+    else:
+        gps_lng = None
+
+    if not plot_name:
+        return error_response("VALIDATION_ERROR", "Plot name is required.", 400, {"field": "plot_name"})
+    if not survey_number:
+        return error_response("VALIDATION_ERROR", "Survey number is required.", 400, {"field": "survey_number"})
+    try:
+        area = float(data.get("area", plot["area"]))
+        if area <= 0:
+            raise ValueError()
+    except (ValueError, TypeError):
+        return error_response("VALIDATION_ERROR", "Plot area must be a positive number.", 400, {"field": "area"})
+    if area_unit not in VALID_AREA_UNITS:
+        return error_response("VALIDATION_ERROR", f"Invalid area unit. Allowed: {', '.join(VALID_AREA_UNITS)}", 400)
+    if irrigation_source not in VALID_IRRIGATION:
+        return error_response("VALIDATION_ERROR", f"Invalid irrigation source. Allowed: {', '.join(VALID_IRRIGATION)}", 400)
 
     with db:
         db.execute(
             """
             UPDATE farm_plots
-            SET plot_name = ?, survey_number = ?, area = ?, area_unit = ?, soil_type = ?, irrigation_source = ?
+            SET plot_name = ?, survey_number = ?, hissa_number = ?, area = ?, area_unit = ?,
+                soil_type = ?, irrigation_source = ?, address_line1 = ?, landmark = ?, village = ?,
+                hobli = ?, taluk = ?, district = ?, state = ?, pincode = ?,
+                gps_latitude = ?, gps_longitude = ?
             WHERE id = ?
             """,
-            (plot_name, survey_number, area, area_unit, soil_type, irrigation_source, plot_id),
+            (
+                plot_name, survey_number, hissa_number, area, area_unit,
+                soil_type, irrigation_source, address_line1, landmark, village,
+                hobli, taluk, district, state, pincode,
+                gps_lat, gps_lng, plot_id,
+            ),
         )
 
     return jsonify({"status": "success", "message": "Plot updated successfully."}), 200
@@ -169,13 +291,66 @@ def delete_plot(plot_id):
         return error_response("NOT_FOUND", "Plot not found.", 404)
 
     user = g.current_user
-    if user["role"] == "farmer" and plot["farmer_id"] != user["id"]:
+    if user["role"] not in ("admin", "operator") and not (user["role"] == "farmer" and plot["farmer_id"] == user["id"]):
         return error_response("FORBIDDEN", "Unauthorized.", 403)
 
     with db:
         db.execute("DELETE FROM farm_plots WHERE id = ?", (plot_id,))
 
     return jsonify({"status": "success", "message": "Plot deleted successfully."}), 200
+
+
+@farm_bp.route("/reverse-geocode", methods=["POST"])
+@login_required
+def reverse_geocode_plot_location():
+    """
+    Reverse-geocodes browser-captured farm GPS coordinates into editable address fields
+    using OpenStreetMap Nominatim (rate-limited, cached, no personal data sent).
+    """
+    from app.services.geocoding_service import GeocodingError, reverse_geocode
+
+    data = request.get_json(silent=True) or {}
+    raw_lat = data.get("latitude")
+    raw_lng = data.get("longitude")
+    if raw_lat in (None, "") or raw_lng in (None, ""):
+        return error_response(
+            "VALIDATION_ERROR",
+            "Both latitude and longitude are required.",
+            400,
+        )
+    try:
+        lat = float(raw_lat)
+        lng = float(raw_lng)
+    except (TypeError, ValueError):
+        return error_response(
+            "VALIDATION_ERROR",
+            "Latitude and longitude must be valid numbers.",
+            400,
+        )
+    if lat < -90 or lat > 90 or lng < -180 or lng > 180:
+        return error_response(
+            "VALIDATION_ERROR",
+            "Coordinates out of range (latitude -90..90, longitude -180..180).",
+            400,
+        )
+
+    try:
+        result = reverse_geocode(lat, lng)
+    except GeocodingError as err:
+        from flask import current_app
+        current_app.logger.warning("Reverse geocoding failed for (%s, %s): %s", lat, lng, err)
+        return error_response(
+            "GEOCODING_UNAVAILABLE",
+            "Address lookup service could not be reached. Please enter the farm address manually.",
+            502,
+        )
+
+    return jsonify({
+        "status": "success",
+        "latitude": lat,
+        "longitude": lng,
+        **result,
+    }), 200
 
 
 # ============================================================================
@@ -247,6 +422,8 @@ def add_crop_record():
 
     if season not in VALID_SEASONS:
         return error_response("VALIDATION_ERROR", f"Invalid season. Allowed: {', '.join(VALID_SEASONS)}", 400)
+    if unit not in VALID_QUANTITY_UNITS:
+        return error_response("VALIDATION_ERROR", f"Invalid quantity unit. Allowed: {', '.join(VALID_QUANTITY_UNITS)}", 400)
 
     db = get_db()
     plot = db.execute("SELECT id FROM farm_plots WHERE id = ? AND farmer_id = ?", (plot_id, farmer_id)).fetchone()
@@ -319,10 +496,17 @@ def add_harvest_record():
 
     data = request.get_json(silent=True) or {}
     crop_record_id = data.get("crop_record_id")
-    harvest_date = data.get("harvest_date")
-    quality_grade = data.get("quality_grade", "Grade A").strip()
-    storage_loc = data.get("storage_location", "Farm Godown / Home").strip()
-    notes = data.get("notes", "").strip()
+    harvest_date = str(data.get("harvest_date") or "").strip()
+    quality_grade = str(data.get("quality_grade") or "Grade A").strip()
+    storage_loc = str(data.get("storage_location") or "Farm Godown / Home").strip()
+    notes = str(data.get("notes") or "").strip()
+
+    if not crop_record_id:
+        return error_response("VALIDATION_ERROR", "crop_record_id is required.", 400, {"field": "crop_record_id"})
+    if not harvest_date:
+        return error_response("VALIDATION_ERROR", "harvest_date is required.", 400, {"field": "harvest_date"})
+    if quality_grade not in VALID_QUALITY_GRADES:
+        return error_response("VALIDATION_ERROR", f"Invalid quality_grade. Allowed: {', '.join(VALID_QUALITY_GRADES)}", 400)
 
     try:
         total_quantity = float(data.get("total_quantity", 0))
@@ -336,7 +520,18 @@ def add_harvest_record():
     if not crop:
         return error_response("NOT_FOUND", "Crop record not found.", 404)
 
-    unit = data.get("quantity_unit", crop["quantity_unit"]).strip()
+    unit = str(data.get("quantity_unit") or crop["quantity_unit"]).strip()
+    if unit not in VALID_QUANTITY_UNITS:
+        return error_response("VALIDATION_ERROR", f"Invalid quantity unit. Allowed: {', '.join(VALID_QUANTITY_UNITS)}", 400)
+
+    converted_qty = convert_quantity(total_quantity, unit, crop["quantity_unit"])
+    if converted_qty is None:
+        return error_response(
+            "VALIDATION_ERROR",
+            f"Cannot mix unit '{unit}' with crop unit '{crop['quantity_unit']}'.",
+            400,
+            {"field": "quantity_unit"},
+        )
 
     with db:
         cur = db.execute(
@@ -348,7 +543,7 @@ def add_harvest_record():
         )
         harvest_id = cur.lastrowid
 
-        # Update cumulative harvested quantity on crop record
+        # Update cumulative harvested quantity on crop record in crop's canonical unit
         db.execute(
             """
             UPDATE crop_records
@@ -356,7 +551,7 @@ def add_harvest_record():
                 harvest_date = COALESCE(harvest_date, ?)
             WHERE id = ?
             """,
-            (total_quantity, harvest_date, crop_record_id),
+            (converted_qty, harvest_date, crop_record_id),
         )
 
     return jsonify({
@@ -415,10 +610,19 @@ def add_sales_record():
 
     data = request.get_json(silent=True) or {}
     crop_record_id = data.get("crop_record_id")
-    sale_date = data.get("sale_date")
-    buyer_market = data.get("buyer_market", "APMC Mandi").strip()
-    payment_status = data.get("payment_status", "Received").strip()
-    notes = data.get("notes", "").strip()
+    sale_date = str(data.get("sale_date") or "").strip()
+    buyer_market = str(data.get("buyer_market") or "APMC Mandi").strip()
+    payment_status = str(data.get("payment_status") or "Received").strip()
+    notes = str(data.get("notes") or "").strip()
+
+    if not crop_record_id:
+        return error_response("VALIDATION_ERROR", "crop_record_id is required.", 400, {"field": "crop_record_id"})
+    if not sale_date:
+        return error_response("VALIDATION_ERROR", "sale_date is required.", 400, {"field": "sale_date"})
+    if not buyer_market:
+        return error_response("VALIDATION_ERROR", "buyer_market is required.", 400, {"field": "buyer_market"})
+    if payment_status not in VALID_PAYMENT_STATUSES:
+        return error_response("VALIDATION_ERROR", f"Invalid payment_status. Allowed: {', '.join(VALID_PAYMENT_STATUSES)}", 400)
 
     try:
         quantity_sold = float(data.get("quantity_sold", 0))
@@ -502,20 +706,70 @@ def get_farm_summary():
     crops = db.execute("SELECT id, crop_name, actual_harvested_quantity, quantity_unit FROM crop_records WHERE farmer_id = ?", (farmer_id,)).fetchall()
     active_crops_count = len(crops)
 
-    sales = db.execute(
+    sales_by_crop_rows = db.execute(
         """
-        SELECT COALESCE(SUM(s.gross_revenue), 0) AS total_gross_rev,
-               COALESCE(SUM(s.quantity_sold), 0) AS total_sold
+        SELECT c.quantity_unit,
+               COALESCE(SUM(s.gross_revenue), 0) AS gross_rev,
+               COALESCE(SUM(s.quantity_sold), 0) AS sold_qty
         FROM sales_records s
         JOIN crop_records c ON s.crop_record_id = c.id
         WHERE c.farmer_id = ?
+        GROUP BY c.quantity_unit
         """,
         (farmer_id,),
-    ).fetchone()
+    ).fetchall()
 
-    total_harvested_quantity = sum(c["actual_harvested_quantity"] for c in crops)
-    total_sold_quantity = sales["total_sold"]
-    remaining_stock = max(0.0, total_harvested_quantity - total_sold_quantity)
+    unit_totals = {}
+    for c in crops:
+        u = c["quantity_unit"] or "Quintals"
+        bucket = unit_totals.setdefault(u, {"harvested": 0.0, "sold": 0.0})
+        bucket["harvested"] += float(c["actual_harvested_quantity"] or 0.0)
+
+    total_gross_rev = 0.0
+    for sr in sales_by_crop_rows:
+        u = sr["quantity_unit"] or "Quintals"
+        bucket = unit_totals.setdefault(u, {"harvested": 0.0, "sold": 0.0})
+        bucket["sold"] += float(sr["sold_qty"] or 0.0)
+        total_gross_rev += float(sr["gross_rev"] or 0.0)
+
+    unit_breakdown = {
+        u: {
+            "harvested": round(vals["harvested"], 2),
+            "sold": round(vals["sold"], 2),
+            "remaining": round(max(0.0, vals["harvested"] - vals["sold"]), 2),
+        }
+        for u, vals in unit_totals.items()
+    }
+
+    has_mixed_units = len(unit_breakdown) > 1
+    mass_only = bool(unit_breakdown) and all(u in MASS_UNIT_TO_KG for u in unit_breakdown)
+
+    if len(unit_breakdown) == 0:
+        primary_unit = "Quintals"
+        total_harvested_quantity = 0.0
+        total_sold_quantity = 0.0
+        remaining_stock = 0.0
+    elif len(unit_breakdown) == 1:
+        primary_unit = next(iter(unit_breakdown))
+        only = unit_breakdown[primary_unit]
+        total_harvested_quantity = only["harvested"]
+        total_sold_quantity = only["sold"]
+        remaining_stock = only["remaining"]
+    else:
+        primary_unit = "Mixed"
+        total_harvested_quantity = None
+        total_sold_quantity = None
+        remaining_stock = None
+
+    mass_totals_kg = None
+    if mass_only:
+        h_kg = sum(vals["harvested"] * MASS_UNIT_TO_KG[u] for u, vals in unit_breakdown.items())
+        s_kg = sum(vals["sold"] * MASS_UNIT_TO_KG[u] for u, vals in unit_breakdown.items())
+        mass_totals_kg = {
+            "harvested_kg": round(h_kg, 2),
+            "sold_kg": round(s_kg, 2),
+            "remaining_kg": round(max(0.0, h_kg - s_kg), 2),
+        }
 
     return jsonify({
         "status": "success",
@@ -523,9 +777,13 @@ def get_farm_summary():
         "total_plots": total_plots,
         "total_area_acres": round(total_area_acres, 2),
         "active_crops_count": active_crops_count,
-        "total_harvested_quantity": round(total_harvested_quantity, 2),
-        "total_sold_quantity": round(total_sold_quantity, 2),
-        "remaining_stock": round(remaining_stock, 2),
-        "total_gross_revenue": round(sales["total_gross_rev"], 2),
+        "primary_unit": primary_unit,
+        "has_mixed_units": has_mixed_units,
+        "unit_breakdown": unit_breakdown,
+        "mass_totals_kg": mass_totals_kg,
+        "total_harvested_quantity": total_harvested_quantity,
+        "total_sold_quantity": total_sold_quantity,
+        "remaining_stock": remaining_stock,
+        "total_gross_revenue": round(total_gross_rev, 2),
     }), 200
 

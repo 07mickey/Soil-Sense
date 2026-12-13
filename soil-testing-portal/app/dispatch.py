@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 from flask import Blueprint, g, jsonify, request
 
-from app.auth import staff_required, login_required, error_response
+from app.auth import operator_required, error_response
 from app.db import get_db
 from app.services.tracking_service import record_sample_event
 
@@ -10,7 +10,7 @@ dispatch_bp = Blueprint("dispatch", __name__, url_prefix="/api/dispatch")
 
 
 @dispatch_bp.route("/queue", methods=["GET"])
-@staff_required
+@operator_required
 def list_dispatch_queue():
     """
     Lists physical report dispatch queue with filters.
@@ -55,7 +55,7 @@ def list_dispatch_queue():
 
 
 @dispatch_bp.route("/<int:dispatch_id>/print", methods=["POST"])
-@staff_required
+@operator_required
 def mark_report_printed(dispatch_id):
     """
     Marks report as printed for postal dispatch.
@@ -65,6 +65,12 @@ def mark_report_printed(dispatch_id):
     dispatch = db.execute("SELECT * FROM report_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     if not dispatch:
         return error_response("NOT_FOUND", "Dispatch record not found.", 404)
+    if dispatch["dispatch_status"] != "Queued":
+        return error_response(
+            "CONFLICT",
+            f"Cannot mark dispatch as Printed from status '{dispatch['dispatch_status']}'.",
+            409,
+        )
 
     sample = db.execute("SELECT id, sample_code FROM soil_samples WHERE appointment_id = ?", (dispatch["appointment_id"],)).fetchone()
 
@@ -91,7 +97,7 @@ def mark_report_printed(dispatch_id):
 
 
 @dispatch_bp.route("/<int:dispatch_id>/dispatch", methods=["POST"])
-@staff_required
+@operator_required
 def mark_report_dispatched(dispatch_id):
     """
     Marks report as handed over to postal/courier service with tracking consignment number.
@@ -133,6 +139,12 @@ def mark_report_dispatched(dispatch_id):
     dispatch = db.execute("SELECT * FROM report_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     if not dispatch:
         return error_response("NOT_FOUND", "Dispatch record not found.", 404)
+    if dispatch["dispatch_status"] != "Printed":
+        return error_response(
+            "CONFLICT",
+            f"Cannot dispatch consignment from status '{dispatch['dispatch_status']}'. Report must be Printed first.",
+            409,
+        )
 
     sample = db.execute("SELECT id, sample_code FROM soil_samples WHERE appointment_id = ?", (dispatch["appointment_id"],)).fetchone()
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -169,7 +181,7 @@ def mark_report_dispatched(dispatch_id):
 
 
 @dispatch_bp.route("/<int:dispatch_id>/deliver", methods=["POST"])
-@staff_required
+@operator_required
 def mark_report_delivered(dispatch_id):
     """
     Marks physical report as delivered to the recipient address.
@@ -179,6 +191,12 @@ def mark_report_delivered(dispatch_id):
     dispatch = db.execute("SELECT * FROM report_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     if not dispatch:
         return error_response("NOT_FOUND", "Dispatch record not found.", 404)
+    if dispatch["dispatch_status"] != "Dispatched":
+        return error_response(
+            "CONFLICT",
+            f"Cannot mark as Delivered from status '{dispatch['dispatch_status']}'. Consignment must be Dispatched first.",
+            409,
+        )
 
     sample = db.execute("SELECT id, sample_code FROM soil_samples WHERE appointment_id = ?", (dispatch["appointment_id"],)).fetchone()
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

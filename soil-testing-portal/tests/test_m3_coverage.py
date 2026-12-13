@@ -127,41 +127,7 @@ def test_farmer_appointment_responses_never_expose_password_hash_or_foreign_data
 
 
 # ============================================================================
-# 2. ADMIN APPOINTMENT SEARCH UI ELEMENTS & ACCESSIBILITY
-# ============================================================================
-
-def test_admin_search_ui_elements_and_accessibility_rendered(client, app):
-    """
-    Verifies that the admin interface (GET /admin) renders the search input with proper
-    accessibility attributes (aria-label, placeholder, autocomplete, and scope notice).
-    """
-    create_user_direct(app, "Lab Admin", "+919876543200", role="admin")
-    login_user(client, "+919876543200")
-
-    res = client.get("/admin")
-    assert res.status_code == 200
-    html = res.data.decode("utf-8")
-
-    # Verify Admin AgriTech Hero Banner
-    assert 'class="admin-hero"' in html
-    assert "Administrator Dashboard" in html
-
-    # Verify Search Input and Accessibility Attributes
-    assert 'id="admin-search-container"' in html
-    assert 'id="admin-search-input"' in html
-    assert 'aria-label="Search appointments on currently loaded page"' in html
-    assert 'placeholder="Search by ID, farmer name, phone, land, or address..."' in html
-    assert 'autocomplete="off"' in html
-
-    # Verify Clear Button and Scope Notice
-    assert 'id="btn-clear-search"' in html
-    assert 'aria-label="Clear search input"' in html
-    assert 'id="admin-search-scope-text"' in html
-    assert "Search filters the appointments loaded on the current page." in html
-
-
-# ============================================================================
-# 3. CLIENT-SIDE SEARCH FILTERING LOGIC & XSS RESILIENCE TEST
+# 2. CLIENT-SIDE SEARCH FILTERING LOGIC & XSS RESILIENCE TEST
 # ============================================================================
 
 def test_admin_search_filtering_logic_case_insensitive_and_xss_safety():

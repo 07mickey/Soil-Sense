@@ -9,6 +9,7 @@ from werkzeug.security import generate_password_hash
 # E.164 pattern: leading +, non-zero starting country code, 7 to 14 following digits (8-15 digits total)
 E164_REGEX = re.compile(r"^\+[1-9]\d{7,14}$")
 ALLOWED_STAFF_ROLES = ("operator", "field_worker", "lab_staff", "advisor", "admin")
+SCHEMA_VERSION = 8
 
 
 def get_db():
@@ -53,39 +54,149 @@ def close_db(e=None):
 
 def migrate_existing_schema(db):
     """
-    Applies non-destructive schema migrations to existing SQLite databases.
-    Adds new columns to existing tables if they don't already exist.
+    Applies ordered, idempotent, versioned schema migrations via PRAGMA user_version.
     """
-    # 1. Migrate users table columns
-    cursor = db.execute("PRAGMA table_info(users)")
-    existing_user_cols = {row["name"] for row in cursor.fetchall()}
-    
-    if "account_status" not in existing_user_cols:
-        db.execute("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (account_status IN ('ACTIVE', 'UNCLAIMED', 'SUSPENDED'))")
-    if "created_by_user_id" not in existing_user_cols:
-        db.execute("ALTER TABLE users ADD COLUMN created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
-    if "assigned_lab_id" not in existing_user_cols:
-        db.execute("ALTER TABLE users ADD COLUMN assigned_lab_id INTEGER REFERENCES laboratories(id) ON DELETE SET NULL")
-    if "preferred_language" not in existing_user_cols:
-        db.execute("ALTER TABLE users ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en'")
+    current_version = db.execute("PRAGMA user_version;").fetchone()[0]
+    if current_version >= SCHEMA_VERSION:
+        return
 
-    # 2. Migrate appointments table columns
-    cursor = db.execute("PRAGMA table_info(appointments)")
-    existing_appt_cols = {row["name"] for row in cursor.fetchall()}
-    if "plot_id" not in existing_appt_cols:
-        db.execute("ALTER TABLE appointments ADD COLUMN plot_id INTEGER REFERENCES farm_plots(id) ON DELETE SET NULL")
-    if "delivery_address_id" not in existing_appt_cols:
-        db.execute("ALTER TABLE appointments ADD COLUMN delivery_address_id INTEGER REFERENCES farmer_delivery_addresses(id) ON DELETE SET NULL")
+    with db:
+        if current_version < 1:
+            # 1. Migrate users table columns
+            existing_user_cols = {row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()}
+            if "account_status" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (account_status IN ('ACTIVE', 'UNCLAIMED', 'SUSPENDED'))")
+            if "created_by_user_id" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            if "assigned_lab_id" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN assigned_lab_id INTEGER REFERENCES laboratories(id) ON DELETE SET NULL")
+            if "preferred_language" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en'")
 
-    # 3. Migrate reports table columns
-    cursor = db.execute("PRAGMA table_info(reports)")
-    existing_rep_cols = {row["name"] for row in cursor.fetchall()}
-    if "assay_id" not in existing_rep_cols:
-        db.execute("ALTER TABLE reports ADD COLUMN assay_id INTEGER REFERENCES lab_test_assays(id) ON DELETE SET NULL")
-    if "authorized_by" not in existing_rep_cols:
-        db.execute("ALTER TABLE reports ADD COLUMN authorized_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
-    if "authorized_at" not in existing_rep_cols:
-        db.execute("ALTER TABLE reports ADD COLUMN authorized_at TEXT")
+            # 2. Migrate appointments table columns
+            existing_appt_cols = {row["name"] for row in db.execute("PRAGMA table_info(appointments)").fetchall()}
+            if "plot_id" not in existing_appt_cols:
+                db.execute("ALTER TABLE appointments ADD COLUMN plot_id INTEGER REFERENCES farm_plots(id) ON DELETE SET NULL")
+            if "delivery_address_id" not in existing_appt_cols:
+                db.execute("ALTER TABLE appointments ADD COLUMN delivery_address_id INTEGER REFERENCES farmer_delivery_addresses(id) ON DELETE SET NULL")
+
+            # 3. Migrate reports table columns
+            existing_rep_cols = {row["name"] for row in db.execute("PRAGMA table_info(reports)").fetchall()}
+            if "assay_id" not in existing_rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN assay_id INTEGER REFERENCES lab_test_assays(id) ON DELETE SET NULL")
+            if "authorized_by" not in existing_rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN authorized_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            if "authorized_at" not in existing_rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN authorized_at TEXT")
+
+            # 4. Migrate soil_samples table columns
+            existing_sample_cols = {row["name"] for row in db.execute("PRAGMA table_info(soil_samples)").fetchall()}
+            if "received_at" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN received_at TEXT")
+            if "estimated_report_date_start" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN estimated_report_date_start TEXT")
+            if "estimated_report_date_end" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN estimated_report_date_end TEXT")
+            if "eta_status" not in existing_sample_cols:
+                db.execute(
+                    "ALTER TABLE soil_samples ADD COLUMN eta_status TEXT NOT NULL DEFAULT 'NOT_AVAILABLE' "
+                    "CHECK (eta_status IN ('NOT_AVAILABLE', 'ESTIMATED', 'DELAYED', 'READY'))"
+                )
+            if "eta_note" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN eta_note TEXT")
+            if "eta_updated_by" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN eta_updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            if "eta_updated_at" not in existing_sample_cols:
+                db.execute("ALTER TABLE soil_samples ADD COLUMN eta_updated_at TEXT")
+
+            # 5. Migrate sample_events table columns
+            existing_event_cols = {row["name"] for row in db.execute("PRAGMA table_info(sample_events)").fetchall()}
+            if "checkpoint_location" not in existing_event_cols:
+                db.execute("ALTER TABLE sample_events ADD COLUMN checkpoint_location TEXT")
+
+        if current_version < 2:
+            db.execute("CREATE INDEX IF NOT EXISTS idx_lab_assays_sample ON lab_test_assays (sample_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_consultation_messages_cid ON consultation_messages (consultation_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_delivery_addresses_farmer ON farmer_delivery_addresses (farmer_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_operator_audit_actor ON operator_audit_logs (actor_user_id)")
+
+        if current_version < 3:
+            appt_cols = {row["name"] for row in db.execute("PRAGMA table_info(appointments)").fetchall()}
+            if "report_delivery_preference" not in appt_cols:
+                db.execute(
+                    "ALTER TABLE appointments ADD COLUMN report_delivery_preference TEXT NOT NULL DEFAULT 'PHYSICAL' "
+                    "CHECK (report_delivery_preference IN ('DIGITAL', 'PHYSICAL'))"
+                )
+
+            rep_cols = {row["name"] for row in db.execute("PRAGMA table_info(reports)").fetchall()}
+            if "approval_status" not in rep_cols:
+                db.execute(
+                    "ALTER TABLE reports ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'Approved' "
+                    "CHECK (approval_status IN ('Pending_Review', 'Approved', 'Rejected'))"
+                )
+            if "reviewed_by_user_id" not in rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN reviewed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            if "reviewed_at" not in rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN reviewed_at TEXT")
+            if "rejection_reason" not in rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN rejection_reason TEXT")
+            if "lab_notes" not in rep_cols:
+                db.execute("ALTER TABLE reports ADD COLUMN lab_notes TEXT")
+
+            cons_cols = {row["name"] for row in db.execute("PRAGMA table_info(expert_consultations)").fetchall()}
+            if "harvest_id" not in cons_cols:
+                db.execute("ALTER TABLE expert_consultations ADD COLUMN harvest_id INTEGER REFERENCES harvest_records(id) ON DELETE SET NULL")
+
+            db.execute("CREATE INDEX IF NOT EXISTS idx_consultations_harvest ON expert_consultations (harvest_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_reports_approval_status ON reports (approval_status)")
+
+        if current_version < 4:
+            cons_cols = {row["name"] for row in db.execute("PRAGMA table_info(expert_consultations)").fetchall()}
+            if "pasted_report_text" not in cons_cols:
+                db.execute("ALTER TABLE expert_consultations ADD COLUMN pasted_report_text TEXT")
+
+        if current_version < 5:
+            plot_cols = {row["name"] for row in db.execute("PRAGMA table_info(farm_plots)").fetchall()}
+            if "hissa_number" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN hissa_number TEXT")
+            if "hobli" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN hobli TEXT")
+            if "village" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN village TEXT")
+            if "gps_latitude" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN gps_latitude REAL")
+            if "gps_longitude" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN gps_longitude REAL")
+
+        if current_version < 6:
+            plot_cols = {row["name"] for row in db.execute("PRAGMA table_info(farm_plots)").fetchall()}
+            if "address_line1" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN address_line1 TEXT")
+            if "state" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN state TEXT")
+            if "pincode" not in plot_cols:
+                db.execute("ALTER TABLE farm_plots ADD COLUMN pincode TEXT")
+
+        if current_version < 7:
+            appt_cols = {row["name"] for row in db.execute("PRAGMA table_info(appointments)").fetchall()}
+            if "preferred_delivery_date" not in appt_cols:
+                db.execute("ALTER TABLE appointments ADD COLUMN preferred_delivery_date TEXT")
+            if "preferred_delivery_time" not in appt_cols:
+                db.execute(
+                    "ALTER TABLE appointments ADD COLUMN preferred_delivery_time TEXT "
+                    "CHECK (preferred_delivery_time IS NULL OR preferred_delivery_time IN ('09:00-12:00', '14:00-17:00'))"
+                )
+
+        if current_version < 8:
+            cons_cols = {row["name"] for row in db.execute("PRAGMA table_info(expert_consultations)").fetchall()}
+            if "attachment_filename" not in cons_cols:
+                db.execute("ALTER TABLE expert_consultations ADD COLUMN attachment_filename TEXT")
+            if "attachment_storage_path" not in cons_cols:
+                db.execute("ALTER TABLE expert_consultations ADD COLUMN attachment_storage_path TEXT")
+            if "attachment_size_bytes" not in cons_cols:
+                db.execute("ALTER TABLE expert_consultations ADD COLUMN attachment_size_bytes INTEGER")
+
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
 
 def seed_reference_data(db):

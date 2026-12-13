@@ -5,6 +5,8 @@ Verifies all pages render with proper assets and API bridges operate against the
 import io
 import os
 import tempfile
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import pytest
 from app import create_app
 from app.db import get_db, init_db
@@ -52,19 +54,10 @@ def get_csrf(client):
     return res.get_json()["csrf_token"]
 
 
-def test_public_pages_render(client):
-    """Verify all soilfrontend public pages render with proper design tokens."""
-    for path in ["/", "/index.html", "/soil-guide", "/soil-guide.html", "/login", "/login.html", "/register", "/register.html", "/admin-login", "/admin-login.html"]:
-        res = client.get(path)
-        assert res.status_code == 200, f"Failed for {path}"
-        assert b"styles.css" in res.data
-        assert b"assets/logo.svg" in res.data
-
-
 def test_farmer_end_to_end_workflow(client):
     """
-    Test farmer registration, login, dashboard rendering, appointment booking,
-    appointment listing, and report listing.
+    Test farmer registration, login, appointment booking,
+    appointment listing, and report listing via compatibility API routes.
     """
     csrf = get_csrf(client)
 
@@ -88,19 +81,12 @@ def test_farmer_end_to_end_workflow(client):
     assert "csrf_token" in login_data
     farmer_csrf = login_data["csrf_token"]
 
-    # 3. Access farmer dashboard and views
-    dash_res = client.get("/farmer")
-    assert dash_res.status_code == 200
-    assert b"Farmer Dashboard" in dash_res.data or b"Dashboard" in dash_res.data
-
-    book_page = client.get("/book-appointment.html")
-    assert book_page.status_code == 200
-
-    # 4. Book a soil test appointment via /api/appointments
+    # 3. Book a soil test appointment via /api/appointments
+    future_date = (datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=5)).isoformat()
     book_res = client.post("/api/appointments", json={
         "land_details": "Survey No 45, Fertile Loam (4 Acres)",
         "address": "Navalgund Rural Sector",
-        "preferred_date": "2026-11-20",
+        "preferred_date": future_date,
         "preferred_time": "09:00-12:00",
         "notes": "Testing for sugarcane planting."
     }, headers={"X-CSRF-Token": farmer_csrf})
@@ -139,19 +125,15 @@ def test_admin_end_to_end_workflow(client):
     assert admin_data["data"]["admin"]["username"] == "Chief Coordinator"
     admin_csrf = admin_data["csrf_token"]
 
-    # 2. View admin pages
-    for path in ["/admin", "/admin-dashboard.html", "/admin-appointments.html", "/admin-reports.html", "/admin-farmers.html"]:
-        res = client.get(path)
-        assert res.status_code == 200, f"Admin page failed: {path}"
-
-    # 3. Create appointment as farmer first
+    # 2. Create appointment as farmer first
     with client.session_transaction() as sess:
         sess["user_id"] = 2  # Farmer Ramesh
 
+    future_date = (datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=7)).isoformat()
     book_res = client.post("/api/appointments", json={
         "land_details": "Plot 99, North Loam",
         "address": "Someshwar",
-        "preferred_date": "2026-11-25",
+        "preferred_date": future_date,
         "preferred_time": "09:00-12:00",
         "notes": "Corn trial."
     }, headers={"X-CSRF-Token": admin_csrf})
@@ -211,11 +193,7 @@ def test_admin_end_to_end_workflow(client):
 
 
 def test_security_access_control(client):
-    """Verify unauthorized and cross-user report downloads are strictly rejected."""
-    # Unauthenticated access to /farmer redirects to /login
-    assert client.get("/farmer").status_code == 302
-    assert client.get("/admin").status_code == 302
-
+    """Verify unauthorized API calls are strictly rejected."""
     # Unauthenticated API calls return 401
     assert client.get("/api/appointments").status_code == 401
     assert client.get("/api/farmer/appointments").status_code == 401

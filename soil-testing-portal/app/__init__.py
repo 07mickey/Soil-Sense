@@ -1,5 +1,5 @@
 import os
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, request
 
 
 def create_app(test_config=None):
@@ -10,25 +10,40 @@ def create_app(test_config=None):
     """
     app = Flask(__name__, instance_relative_config=True)
 
+    env_mode = (os.environ.get("FLASK_ENV") or os.environ.get("APP_ENV") or "").strip().lower()
+    if test_config and "PRODUCTION" in test_config:
+        is_production = bool(test_config["PRODUCTION"])
+    else:
+        is_production = env_mode == "production"
+
+    dev_fallback_secret = "dev-secret-key-change-in-production"
+    configured_secret = (test_config.get("SECRET_KEY") if test_config else None) or os.environ.get("SECRET_KEY")
+    if is_production and (not configured_secret or configured_secret == dev_fallback_secret):
+        raise RuntimeError("SECRET_KEY must be configured with a strong non-default value in production.")
+
     demo_env = os.environ.get("DEMO_MODE")
-    if demo_env is not None:
+    if is_production:
+        demo_active = False
+    elif demo_env is not None:
         demo_active = demo_env in ("1", "true", "True")
     else:
         # Default to DEMO_MODE=True when not in production for seamless local evaluation
-        demo_active = (os.environ.get("FLASK_ENV") != "production")
+        demo_active = True
     default_db = os.path.join(app.instance_path, "demo_soil_testing.db") if demo_active else os.path.join(app.instance_path, "soil_testing.db")
     default_reports = os.path.join(app.instance_path, "demo_reports") if demo_active else os.path.join(app.instance_path, "reports")
 
     # Secure default configuration
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-key-change-in-production"),
+        SECRET_KEY=configured_secret or dev_fallback_secret,
         DATABASE=os.environ.get("DATABASE", default_db),
         REPORT_FOLDER=os.environ.get("REPORT_FOLDER", default_reports),
         DEMO_MODE=demo_active,
+        PRODUCTION=is_production,
+        SMS_PROVIDER=os.environ.get("SMS_PROVIDER", ""),
         MAX_CONTENT_LENGTH=12 * 1024 * 1024,  # 12 MB limit (accounts for 10 MB PDF + multipart overhead)
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=(os.environ.get("FLASK_ENV") == "production" or os.environ.get("SESSION_COOKIE_SECURE") == "true"),
+        SESSION_COOKIE_SECURE=(is_production or os.environ.get("SESSION_COOKIE_SECURE") == "true"),
     )
 
     # Override configuration if provided (e.g. for testing)
@@ -105,13 +120,13 @@ def create_app(test_config=None):
     from app.routes import api_bp
     app.register_blueprint(api_bp)
 
-    # Register frontend views blueprint
-    from app.views import views_bp
-    app.register_blueprint(views_bp)
-
     # Register soilfrontend compatibility blueprint
     from app.compatibility_bp import compat_bp
     app.register_blueprint(compat_bp)
+
+    # Register unified SPA views blueprint
+    from app.views import views_bp
+    app.register_blueprint(views_bp)
 
     # Register error handler for oversized requests (MAX_CONTENT_LENGTH)
     @app.errorhandler(413)
@@ -125,13 +140,11 @@ def create_app(test_config=None):
     # Register error handler for 404 Not Found
     @app.errorhandler(404)
     def not_found(error):
-        if request.path.startswith("/api/"):
-            return error_response(
-                code="NOT_FOUND",
-                message="Resource not found.",
-                status_code=404,
-            )
-        return render_template("404.html"), 404
+        return error_response(
+            code="NOT_FOUND",
+            message="Resource not found.",
+            status_code=404,
+        )
 
     # Register test-only authorization routes when in TESTING mode
     if app.config.get("TESTING"):
@@ -179,5 +192,18 @@ def create_app(test_config=None):
         @staff_required
         def test_staff_only():
             return jsonify({"status": "success", "message": "Accessible by any staff member"}), 200
+
+    if not is_production:
+        @app.after_request
+        def disable_dev_static_cache(response):
+            if (
+                request.path.startswith("/static/js/")
+                or request.path.startswith("/static/css/")
+                or (response.mimetype == "text/html")
+            ):
+                response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+                response.headers["Pragma"] = "no-cache"
+                response.headers["Expires"] = "0"
+            return response
 
     return app

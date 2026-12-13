@@ -8,11 +8,9 @@
 | Layer | Technology | Version | Purpose & Rationale |
 | :--- | :--- | :--- | :--- |
 | **Backend Runtime** | Python | 3.10+ (tested on 3.15) | Modern, readable, standard programming environment. |
-| **Web Framework** | Flask | 3.0+ | Lightweight, unopinionated WSGI micro-framework using blueprints and application factories. |
-| **Relational Database** | SQLite | 3.x | Serverless, zero-configuration ACID database with WAL concurrency and foreign-key integrity. |
-| **Frontend Markup** | HTML5 | Standard | Semantic, mobile-friendly markup structure. |
-| **Styling** | CSS3 | Standard | Lightweight responsive grid and flexbox layout without heavy framework overhead. |
-| **Client Scripting** | JavaScript | ES6+ Vanilla | Browser-native `fetch()` API, DOM updates, and client validation without complex build tools. |
+| **Web Framework** | Flask | 3.0+ | Lightweight WSGI micro-framework using 15 blueprints and `create_app()` factory. |
+| **Relational Database** | SQLite | 3.x | Serverless ACID database (18 tables, 18 indexes, schema version 2, WAL mode, FK enforcement). Note: production serverless hosts (e.g. Vercel) require external persistent storage. |
+| **Frontend SPA** | HTML5 / CSS3 / Vanilla JS | ES Modules | Unified `templates/index.html` shell with client-side router (`app.js`), 7 role page modules, and `anime.esm.min.js`. |
 | **Test Suite** | pytest | 8.0+ | Automated test framework for unit, integration, and security test execution. |
 | **File Storage** | Local Filesystem | OS-level | Secure private folder (`instance/reports/`) outside web document root. |
 

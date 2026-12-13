@@ -1,16 +1,16 @@
-# NAMMA BELE (ನಮ್ಮ ಬೆಳೆ) — Soil Testing &amp; Farmer Agricultural Service Platform
+# SOIL SENSE — Soil Testing &amp; Farmer Agricultural Service Platform
 
 We are building a centralized agricultural service platform that connects farmers with field workers, soil-testing laboratories and agricultural advisors, while helping farmers track soil tests, understand reports and maintain their farming records.
 
-**Brand Identity:** NAMMA BELE (ನಮ್ಮ ಬೆಳೆ)  
-**Meaning:** Our Crop / Our Harvest  
+**Brand Identity:** SOIL SENSE  
+**Tagline:** Understand your soil. Grow with confidence.  
 **License:** [MIT License](LICENSE) (Copyright &copy; 2026 Manoj V)
 
 ---
 
 ## Brand Identity & Design System
 
-The platform is designed with an authoritative, accessible **Three-Colour Design System** derived directly from the official NAMMA BELE logo:
+The platform is designed with an authoritative, accessible **Three-Colour Design System** derived directly from the official SOIL SENSE logo:
 
 | Brand Role | Colour Name | HEX Code | RGB | Accessibility Contrast | Usage Guidelines |
 | :--- | :--- | :--- | :--- | :--- | :--- |

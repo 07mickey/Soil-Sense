@@ -1,6 +1,8 @@
 # Testing Strategy & Test Plan Specification
 ## Soil Testing Appointment & Report Access Portal
 
+> **Current Verified Baseline:** 192 automated tests passing (`python3 -B -m pytest -p no:cacheprovider -q tests/`) across 18 isolated test files.
+
 ---
 
 ## 1. Testing Philosophy & Test Pyramid

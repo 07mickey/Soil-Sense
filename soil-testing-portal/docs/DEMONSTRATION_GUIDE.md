@@ -75,7 +75,7 @@ All fictional demonstration accounts share a common, memorable evaluation passwo
 | **Administrator** | Demo Administrator Lead | `+919999000008` | Platform executive control; appointment approvals, field worker assignment, Speed Post dispatch & label generation |
 
 ### Interactive 1-Click Demo Login Panel (`/login`)
-When running in `DEMO_MODE=1`, the `/login` page renders an interactive side panel titled **"Explore NAMMA BELE — Demo Access"**:
+When running in `DEMO_MODE=1`, the `/login` page renders an interactive side panel titled **"Explore Soil Sense — Demo Access"**:
 - **1-Click Auto-Fill:** Clicking any active role card (e.g. Farmer, Operator, Lab Analyst, etc.) automatically selects the correct portal tab (`Farmer Login` vs `Staff / Admin Login`), fills the mobile number and password (`DemoUser@2026!`), and displays a confirmation banner.
 - **Safety & Verification:** Clicking a demo account does *not* automatically submit the form. The reviewer can inspect the credentials in the form fields and manually click **Sign In** to observe genuine session creation and CSRF validation.
 - **Assisted Farmer Claiming:** The panel clearly flags **Demo Assisted Farmer Chennamma** as `UNCLAIMED`, explains that assisted accounts require first-time activation, displays demo OTP `123456`, and provides a direct shortcut link to `/claim`.

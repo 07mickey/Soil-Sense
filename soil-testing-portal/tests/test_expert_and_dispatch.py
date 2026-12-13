@@ -77,15 +77,19 @@ def test_expert_consultation_lifecycle(client, app):
     3. Farmer replies -> status IN_REVIEW.
     4. Farmer marks consultation CLOSED.
     """
-    create_user(app, "Farmer Query", "+919876543501", role="farmer")
+    farmer_id = create_user(app, "Farmer Query", "+919876543501", role="farmer")
     create_user(app, "Dr. Swaminathan", "+919876543502", role="advisor")
 
     farmer_csrf = login(client, "+919876543501")
+    plot_id = client.post("/api/farm/plots", json={"plot_name": "Paddy Plot", "survey_number": "SY-501", "area": 2.0}, headers={"X-CSRF-Token": farmer_csrf}).get_json()["plot"]["id"]
+    crop_id = client.post("/api/farm/crops", json={"plot_id": plot_id, "crop_name": "Paddy", "year": 2026, "season": "Kharif"}, headers={"X-CSRF-Token": farmer_csrf}).get_json()["crop_id"]
+    harvest_id = client.post("/api/farm/harvests", json={"crop_record_id": crop_id, "harvest_date": "2026-10-01", "total_quantity": 25.0}, headers={"X-CSRF-Token": farmer_csrf}).get_json()["harvest_id"]
 
     # 1. Farmer creates consultation
     res_create = client.post(
         "/api/consultations",
         json={
+            "harvest_id": harvest_id,
             "subject": "Yellowing of paddy leaves in tillering stage",
             "category": "Pest Control",
             "question_text": "Leaves are turning pale yellow from the tip downwards. Field was fertilized with urea 10 days ago.",

@@ -1,8 +1,11 @@
+import json
 import math
-from flask import Blueprint, jsonify, request
+from datetime import datetime, timezone
+from flask import Blueprint, g, jsonify, request
 
 from app.auth import admin_required, error_response
 from app.db import get_db
+from app.services.tracking_service import get_or_create_soil_sample, record_sample_event
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin/appointments")
 admin_farmers_bp = Blueprint("admin_farmers", __name__, url_prefix="/api/admin/farmers")
@@ -256,6 +259,26 @@ def update_appointment_status(appointment_id):
             details={"field": "status"},
         )
 
+    rejection_reason = None
+    if new_status == "Rejected":
+        raw_reason = data.get("rejection_reason") if "rejection_reason" in data else data.get("reason")
+        if raw_reason is not None:
+            if not isinstance(raw_reason, str) or not raw_reason.strip():
+                return error_response(
+                    code="VALIDATION_ERROR",
+                    message="Rejection reason must be a non-empty string when provided.",
+                    status_code=400,
+                    details={"field": "rejection_reason"},
+                )
+            if len(raw_reason.strip()) > 500:
+                return error_response(
+                    code="VALIDATION_ERROR",
+                    message="Rejection reason cannot exceed 500 characters.",
+                    status_code=400,
+                    details={"field": "rejection_reason"},
+                )
+            rejection_reason = raw_reason.strip()
+
     db = get_db()
 
     # 3. Fetch current appointment record
@@ -316,16 +339,62 @@ def update_appointment_status(appointment_id):
             },
         )
 
+    if new_status == "Rejected" and not rejection_reason:
+        return error_response(
+            code="VALIDATION_ERROR",
+            message="A rejection reason is required when rejecting an appointment.",
+            status_code=400,
+            details={"field": "rejection_reason"},
+        )
+
     # 6. Execute atomic conditional update to guard against concurrent modifications
     with db:
-        cursor = db.execute(
-            """
-            UPDATE appointments
-            SET status = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND status = ?
-            """,
-            (new_status, appointment_id, current_status),
-        )
+        if new_status == "Rejected" and rejection_reason:
+            new_notes = f"{row['notes']} | Rejection reason: {rejection_reason}" if row["notes"] else f"Rejection reason: {rejection_reason}"
+            cursor = db.execute(
+                """
+                UPDATE appointments
+                SET status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """,
+                (new_status, new_notes, appointment_id, current_status),
+            )
+        else:
+            cursor = db.execute(
+                """
+                UPDATE appointments
+                SET status = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """,
+                (new_status, appointment_id, current_status),
+            )
+
+        if cursor.rowcount > 0:
+            sample = get_or_create_soil_sample(db, appointment_id)
+            if new_status == "Approved":
+                record_sample_event(
+                    db,
+                    sample_id=sample["id"],
+                    stage_number=2,
+                    status="COMPLETED",
+                    actor_user_id=g.current_user["id"],
+                    actor_role=g.current_user["role"],
+                    department="Operations Planning",
+                    description="Appointment verified and approved by administrator.",
+                )
+            elif new_status == "Rejected":
+                desc = f"Appointment rejected by administrator. Reason: {rejection_reason}" if rejection_reason else "Appointment rejected by administrator."
+                record_sample_event(
+                    db,
+                    sample_id=sample["id"],
+                    stage_number=2,
+                    status="FAILED",
+                    actor_user_id=g.current_user["id"],
+                    actor_role=g.current_user["role"],
+                    department="Operations Planning",
+                    description=desc,
+                    details_dict={"rejection_reason": rejection_reason} if rejection_reason else None,
+                )
 
     # 7. Check affected row count for concurrency collision
     if cursor.rowcount == 0:
@@ -416,5 +485,10 @@ def list_farmers():
             ]
         }
     }), 200
+
+
+# ============================================================================
+# ADMIN REPORT REVIEW & APPROVAL QUEUE (moved to reports_bp in app/reports.py)
+# ============================================================================
 
 

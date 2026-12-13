@@ -58,6 +58,14 @@ DEMO_ACCOUNTS = [
         "assigned_lab_id": 1,
     },
     {
+        "id": 6,
+        "name": "Demo Lab Supervisor Dr. Kulkarni",
+        "phone": "+919999000006",
+        "role": "lab_staff",
+        "account_status": "ACTIVE",
+        "assigned_lab_id": 1,
+    },
+    {
         "id": 7,
         "name": "Demo Agronomist Dr. Hegde",
         "phone": "+919999000007",
@@ -108,14 +116,14 @@ def seed_demo_accounts(db_path=DEMO_DB_PATH):
                 )
                 seeded_count += 1
             else:
-                # Update role and password to ensure deterministic login capability without duplicates
+                # Update role, assigned_lab_id, and password to ensure deterministic login capability without duplicates
                 conn.execute(
                     """
                     UPDATE users
-                    SET name = ?, role = ?, account_status = ?, password_hash = ?
+                    SET name = ?, role = ?, account_status = ?, password_hash = ?, assigned_lab_id = ?
                     WHERE phone = ?
                     """,
-                    (acc["name"], acc["role"], acc["account_status"], pw_hash, acc["phone"])
+                    (acc["name"], acc["role"], acc["account_status"], pw_hash, acc["assigned_lab_id"], acc["phone"])
                 )
                 updated_count += 1
 

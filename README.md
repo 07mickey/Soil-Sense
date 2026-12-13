@@ -1,4 +1,4 @@
-# NAMMA BELE (ನಮ್ಮ ಬೆಳೆ)
+# SOIL SENSE
 ## Agricultural Soil Testing & Operational Farm Management Network
 
 An open-source, multi-contributor agricultural management platform uniting soil diagnostic laboratories, agricultural extension officers, field workers, and farmers into a single coordinated network.
@@ -8,7 +8,7 @@ An open-source, multi-contributor agricultural management platform uniting soil 
 ## 1. Repository Structure
 
 ```text
-Namma-Bele/
+Soil-Sense/
 ├── soil-testing-portal/    # Authoritative production application (Flask, SQLAlchemy, Pytest)
 ├── manya/                  # Farmer portal UI/UX prototype & design system
 ├── sidhan/                 # Architecture specifications, QA reports & prototypes

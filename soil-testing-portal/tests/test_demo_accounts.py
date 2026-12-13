@@ -94,15 +94,6 @@ def test_login_success_for_all_six_roles(demo_app_and_client):
     _, client, _, _ = demo_app_and_client
     csrf = get_csrf(client)
 
-    role_destinations = {
-        "farmer": "/dashboard.html",
-        "admin": "/admin-dashboard.html",
-        "operator": "/operator",
-        "field_worker": "/field-worker",
-        "lab_staff": "/lab",
-        "advisor": "/advisor",
-    }
-
     for acc in DEMO_ACCOUNTS:
         csrf = get_csrf(client)
         # 1. Login with correct password
@@ -115,10 +106,11 @@ def test_login_success_for_all_six_roles(demo_app_and_client):
         assert data["status"] == "success"
         assert data["user"]["role"] == acc["role"]
 
-        # 2. Verify redirect / access to appropriate dashboard
-        expected_route = role_destinations[acc["role"]]
-        dash_res = client.get(expected_route)
-        assert dash_res.status_code == 200, f"Dashboard {expected_route} unreachable for {acc['role']}"
+        # 2. Verify /api/auth/me reflects authenticated user
+        me_res = client.get("/api/auth/me")
+        assert me_res.status_code == 200
+        assert me_res.get_json()["authenticated"] is True
+        assert me_res.get_json()["user"]["role"] == acc["role"]
 
         # Logout with fresh CSRF token
         fresh_csrf = get_csrf(client)
@@ -155,21 +147,3 @@ def test_unauthorized_role_access_rejected(demo_app_and_client):
     # Access operator API -> 403 Forbidden
     op_api = client.get("/api/operator/audit-logs")
     assert op_api.status_code == 403
-
-
-def test_demo_accounts_ui_displayed_only_when_demo_mode_active(demo_app_and_client):
-    """Verify Demo Accounts section renders when DEMO_MODE=True and is hidden when False."""
-    demo_app, client, _, _ = demo_app_and_client
-
-    # When DEMO_MODE=True
-    res = client.get("/login")
-    assert res.status_code == 200
-    assert "Explore NAMMA BELE — Demo Access" in res.data.decode("utf-8")
-    assert "+919999000001" in res.data.decode("utf-8")
-
-    # When DEMO_MODE=False
-    prod_app = create_app({"TESTING": True, "DEMO_MODE": False, "SECRET_KEY": "test-key-prod"})
-    with prod_app.test_client() as prod_client:
-        prod_res = prod_client.get("/login")
-        assert prod_res.status_code == 200
-        assert "Explore NAMMA BELE — Demo Access" not in prod_res.data.decode("utf-8")

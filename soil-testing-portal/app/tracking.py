@@ -47,11 +47,14 @@ def get_appointment_timeline(appointment_id):
         if not visit or visit["assigned_worker_id"] != user["id"]:
             return error_response("FORBIDDEN", "Unauthorized access: Field worker is not assigned to this appointment.", 403)
     elif role == "lab_staff":
+        user_lab_id = user["assigned_lab_id"]
+        if not user_lab_id:
+            return error_response("FORBIDDEN", "Unauthorized access: Laboratory staff account has no assigned laboratory.", 403)
         sample = db.execute(
             "SELECT assigned_lab_id FROM soil_samples WHERE appointment_id = ?",
             (appointment_id,),
         ).fetchone()
-        if user.get("laboratory_id") and sample and sample["assigned_lab_id"] != user["laboratory_id"]:
+        if not sample or sample["assigned_lab_id"] != user_lab_id:
             return error_response("FORBIDDEN", "Unauthorized access: Sample is assigned to a different laboratory.", 403)
     elif role not in ("admin", "operator", "advisor"):
         return error_response("FORBIDDEN", "Access denied.", 403)
@@ -62,6 +65,22 @@ def get_appointment_timeline(appointment_id):
 
     # Privacy and security sanitization:
     # 1. Appointment metadata
+    plot_name = None
+    crop_type = None
+    if appt["plot_id"]:
+        plot_row = db.execute(
+            "SELECT plot_name FROM farm_plots WHERE id = ?",
+            (appt["plot_id"],),
+        ).fetchone()
+        if plot_row:
+            plot_name = plot_row["plot_name"]
+        crop_row = db.execute(
+            "SELECT crop_name FROM crop_records WHERE plot_id = ? ORDER BY year DESC, id DESC LIMIT 1",
+            (appt["plot_id"],),
+        ).fetchone()
+        if crop_row:
+            crop_type = crop_row["crop_name"]
+
     appt_meta = {
         "id": appt["id"],
         "land_details": appt["land_details"],
@@ -69,6 +88,8 @@ def get_appointment_timeline(appointment_id):
         "preferred_time": appt["preferred_time"],
         "status": appt["status"],
         "created_at": appt["created_at"],
+        "plot_name": plot_name,
+        "crop_type": crop_type,
     }
     # Only the farmer, admin, or call-center operator may access postal residential address
     if role in ("farmer", "admin", "operator"):
@@ -153,12 +174,27 @@ def assign_field_worker(appointment_id):
     data = request.get_json(silent=True) or {}
     worker_id = data.get("worker_id")
     scheduled_date = data.get("scheduled_date")
-    scheduled_slot = data.get("scheduled_slot", "09:00-12:00")
+    scheduled_slot = (data.get("scheduled_slot") or "09:00-12:00").strip()
+
+    if scheduled_slot not in ("09:00-12:00", "14:00-17:00"):
+        return error_response(
+            "VALIDATION_ERROR",
+            "scheduled_slot must be '09:00-12:00' or '14:00-17:00'.",
+            400,
+            {"field": "scheduled_slot"},
+        )
 
     db = get_db()
     appt = db.execute("SELECT * FROM appointments WHERE id = ?", (appointment_id,)).fetchone()
     if not appt:
         return error_response("NOT_FOUND", "Appointment not found.", 404)
+
+    if appt["status"] in ("Rejected", "Completed"):
+        return error_response(
+            "CONFLICT",
+            f"Cannot assign field visit for an appointment with status '{appt['status']}'.",
+            409,
+        )
 
     if not scheduled_date:
         scheduled_date = appt["preferred_date"]
@@ -291,12 +327,22 @@ def log_sample_collection(visit_id):
     - Emits Stage 5 (SAMPLE_COLLECTED) and Stage 6 (SAMPLE_IN_TRANSIT)
     """
     data = request.get_json(silent=True) or {}
-    depth_cm = float(data.get("sampling_depth_cm", 15.0))
-    appearance = data.get("soil_appearance", "Red Sandy Loam, core composite").strip()
-    notes = data.get("worker_notes", "").strip()
-    survey_number = data.get("survey_number", "").strip()
+    try:
+        depth_cm = float(data.get("sampling_depth_cm", 15.0))
+    except (TypeError, ValueError):
+        return error_response("VALIDATION_ERROR", "sampling_depth_cm must be a valid number.", 400, {"field": "sampling_depth_cm"})
+    if depth_cm <= 0 or depth_cm > 300:
+        return error_response("VALIDATION_ERROR", "sampling_depth_cm must be between 0 and 300 cm.", 400, {"field": "sampling_depth_cm"})
+
+    appearance = (data.get("soil_appearance") or "Red Sandy Loam, core composite").strip()
+    notes = (data.get("worker_notes") or "").strip()
+    survey_number = (data.get("survey_number") or "").strip()
     gps_lat = data.get("gps_latitude")
     gps_lng = data.get("gps_longitude")
+    checkpoint_loc = (
+        (data.get("checkpoint_location") or "").strip()
+        or (f"Farm Plot (Survey {survey_number})" if survey_number else None)
+    )
 
     db = get_db()
     visit = db.execute("SELECT * FROM field_visits WHERE id = ?", (visit_id,)).fetchone()
@@ -304,8 +350,17 @@ def log_sample_collection(visit_id):
         return error_response("NOT_FOUND", "Field visit not found.", 404)
 
     user = g.current_user
-    if user["role"] != "admin" and visit["assigned_worker_id"] != user["id"]:
+    if user["role"] != "field_worker":
+        return error_response("FORBIDDEN", "Only assigned field workers may log soil sample collection.", 403)
+    if visit["assigned_worker_id"] != user["id"]:
         return error_response("FORBIDDEN", "You are not assigned to this field visit.", 403)
+
+    if visit["visit_status"] in ("Completed", "Cancelled"):
+        return error_response(
+            "CONFLICT",
+            f"Sample collection cannot be logged for a visit in '{visit['visit_status']}' status.",
+            409,
+        )
 
     sample = get_or_create_soil_sample(db, visit["appointment_id"])
 
@@ -344,6 +399,7 @@ def log_sample_collection(visit_id):
             actor_role="field_worker",
             department="Field Operations",
             description=f"Soil sample extracted at {depth_cm} cm depth ({appearance}).",
+            checkpoint_location=checkpoint_loc,
             details_dict={
                 "depth_cm": depth_cm,
                 "appearance": appearance,

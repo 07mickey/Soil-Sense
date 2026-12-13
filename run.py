@@ -1,5 +1,5 @@
 """
-NAMMA BELE (ನಮ್ಮ ಬೆಳೆ) — Root Application Entrypoint for Vercel & Production WSGI
+SOIL SENSE — Root Application Entrypoint for Vercel & Production WSGI
 
 Exports the Flask application instance as `app` by delegating to the
 canonical application factory in `soil-testing-portal`.

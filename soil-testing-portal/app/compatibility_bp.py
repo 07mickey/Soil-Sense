@@ -150,59 +150,8 @@ def farmer_appointments():
 
 
 # ----------------------------------------------------------------------------
-# 5. FARMER REPORTS ALIAS: GET /api/farmer/reports
+# 5. FARMER REPORTS ALIAS: Canonical implementation now in app/reports.py (reports_bp)
 # ----------------------------------------------------------------------------
-@compat_bp.route("/api/farmer/reports", methods=["GET"])
-def farmer_reports():
-    user = get_current_user()
-    if not user:
-        return error_response(
-            code="UNAUTHORIZED",
-            message="Authentication required.",
-            status_code=401
-        )
-    if user["role"] != "farmer":
-        return error_response(
-            code="FORBIDDEN",
-            message="Access restricted to farmers.",
-            status_code=403
-        )
-
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT 
-            r.id, r.appointment_id, r.original_filename, r.file_size_bytes,
-            r.checksum_sha256, r.uploaded_at,
-            a.land_details, a.address, a.preferred_date
-        FROM reports r
-        JOIN appointments a ON r.appointment_id = a.id
-        WHERE a.farmer_id = ?
-        ORDER BY r.uploaded_at DESC, r.id DESC
-        """,
-        (user["id"],)
-    ).fetchall()
-
-    reports_list = [
-        {
-            "id": row["id"],
-            "appointment_id": row["appointment_id"],
-            "land_details": row["land_details"],
-            "report_date": row["uploaded_at"][:10] if row["uploaded_at"] else "",
-            "file_name": row["original_filename"],
-            "file_size_bytes": row["file_size_bytes"],
-            "remarks": "Official Soil Health Certificate verified by Taluk Agricultural Testing Laboratory."
-        }
-        for row in rows
-    ]
-
-    return jsonify({
-        "status": "success",
-        "data": {
-            "reports": reports_list
-        },
-        "reports": reports_list
-    }), 200
 
 
 # ----------------------------------------------------------------------------

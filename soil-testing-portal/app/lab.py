@@ -1,12 +1,30 @@
 import json
+import os
 from datetime import datetime, timezone
 from flask import Blueprint, g, jsonify, request
 
 from app.auth import lab_staff_required, admin_required, login_required, error_response
 from app.db import get_db
+from app.reports import get_reports_dir, validate_and_save_pdf_upload
 from app.services.tracking_service import record_sample_event
 
 lab_bp = Blueprint("lab", __name__, url_prefix="/api/lab")
+
+
+def _check_lab_access(user, sample_lab_id):
+    """
+    Enforces laboratory isolation:
+    - Admin may access all laboratories.
+    - Lab staff must have an assigned_lab_id and it must match sample_lab_id.
+    """
+    if user["role"] == "admin":
+        return None
+    user_lab_id = user["assigned_lab_id"]
+    if not user_lab_id:
+        return error_response("FORBIDDEN", "Unauthorized access: Laboratory staff account has no assigned laboratory.", 403)
+    if sample_lab_id != user_lab_id:
+        return error_response("FORBIDDEN", "Unauthorized access: Sample is assigned to a different laboratory.", 403)
+    return None
 
 
 def calculate_scientific_ratings(ph, ec, oc, n, p, k):
@@ -78,10 +96,17 @@ def list_lab_samples():
     Lists samples in the laboratory pipeline.
     """
     db = get_db()
+    user = g.current_user
     status_filter = request.args.get("status")
 
     where_clauses = ["1=1"]
     params = []
+
+    if user["role"] == "lab_staff":
+        if not user["assigned_lab_id"]:
+            return error_response("FORBIDDEN", "Unauthorized access: Laboratory staff account has no assigned laboratory.", 403)
+        where_clauses.append("s.assigned_lab_id = ?")
+        params.append(user["assigned_lab_id"])
 
     if status_filter:
         where_clauses.append("s.sample_status = ?")
@@ -89,27 +114,42 @@ def list_lab_samples():
 
     sql = f"""
         SELECT s.id AS sample_id, s.sample_code, s.appointment_id, s.sample_status,
-               s.sampling_depth_cm, s.soil_appearance, s.collected_at,
+               s.sampling_depth_cm, s.soil_appearance, s.collected_at, s.received_at,
+               s.estimated_report_date_start, s.estimated_report_date_end,
+               s.eta_status, s.eta_note, s.eta_updated_at,
                l.name AS lab_name, l.code AS lab_code,
                a.farmer_id, u.name AS farmer_name,
-               a.land_details,
+               a.land_details, a.status AS appointment_status, a.report_delivery_preference,
+               rep.id AS report_id, rep.original_filename AS report_filename,
+               rep.approval_status AS report_approval_status,
+               rep.rejection_reason AS report_rejection_reason,
+               rep.lab_notes AS report_lab_notes,
+               rep.uploaded_at AS report_uploaded_at,
                assay.id AS assay_id, assay.lab_status AS assay_status,
+               assay.tested_by_user_id, tester.name AS tested_by_name,
                assay.ph_value, assay.ec_ds_m, assay.organic_carbon_pct,
                assay.nitrogen_kg_ha, assay.phosphorus_kg_ha, assay.potassium_kg_ha
         FROM soil_samples s
         LEFT JOIN laboratories l ON s.assigned_lab_id = l.id
         JOIN appointments a ON s.appointment_id = a.id
         JOIN users u ON a.farmer_id = u.id
+        LEFT JOIN reports rep ON rep.appointment_id = a.id
         LEFT JOIN lab_test_assays assay ON assay.sample_id = s.id
+        LEFT JOIN users tester ON assay.tested_by_user_id = tester.id
         WHERE {' AND '.join(where_clauses)}
         ORDER BY s.id DESC
     """
     rows = db.execute(sql, params).fetchall()
+    samples_list = [dict(r) for r in rows]
+    incoming_count = sum(
+        1 for s in samples_list if s["sample_status"] in ("Collected", "In_Transit", "InTransit")
+    )
 
     return jsonify({
         "status": "success",
-        "count": len(rows),
-        "samples": [dict(r) for r in rows],
+        "count": len(samples_list),
+        "incoming_count": incoming_count,
+        "samples": samples_list,
     }), 200
 
 
@@ -126,10 +166,34 @@ def receive_sample_at_lab(sample_id):
         return error_response("NOT_FOUND", "Sample not found.", 404)
 
     user = g.current_user
+    if user["role"] != "lab_staff":
+        return error_response(
+            "FORBIDDEN",
+            "Only laboratory staff may upload laboratory PDF reports.",
+            403,
+        )
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
+    if sample["sample_status"] not in ("Collected", "In_Transit"):
+        return error_response(
+            "CONFLICT",
+            f"Sample cannot be received at laboratory from current status '{sample['sample_status']}'.",
+            409,
+        )
+
+    data = request.get_json(silent=True) or {}
+    lab = None
+    if sample["assigned_lab_id"]:
+        lab = db.execute("SELECT name FROM laboratories WHERE id = ?", (sample["assigned_lab_id"],)).fetchone()
+    checkpoint_loc = (data.get("checkpoint_location") or "").strip() or (lab["name"] if lab else None)
+
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with db:
         db.execute(
-            "UPDATE soil_samples SET sample_status = 'Received' WHERE id = ?",
-            (sample_id,),
+            "UPDATE soil_samples SET sample_status = 'Received', received_at = COALESCE(received_at, ?) WHERE id = ?",
+            (now_str, sample_id),
         )
 
         record_sample_event(
@@ -141,6 +205,7 @@ def receive_sample_at_lab(sample_id):
             actor_role=user["role"],
             department="Laboratory Services",
             description=f"Sample {sample['sample_code']} checked in and catalogued at laboratory.",
+            checkpoint_location=checkpoint_loc,
             details_dict={"sample_code": sample["sample_code"]},
         )
 
@@ -148,6 +213,7 @@ def receive_sample_at_lab(sample_id):
         "status": "success",
         "message": f"Sample {sample['sample_code']} received at laboratory.",
         "sample_status": "Received",
+        "received_at": now_str,
     }), 200
 
 
@@ -164,6 +230,27 @@ def start_lab_testing(sample_id):
         return error_response("NOT_FOUND", "Sample not found.", 404)
 
     user = g.current_user
+    if user["role"] != "lab_staff":
+        return error_response(
+            "FORBIDDEN",
+            "Only laboratory staff may upload laboratory PDF reports.",
+            403,
+        )
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
+    if sample["sample_status"] != "Received":
+        return error_response(
+            "CONFLICT",
+            f"Sample testing can only start from 'Received' status (current status is '{sample['sample_status']}').",
+            409,
+        )
+
+    lab = None
+    if sample["assigned_lab_id"]:
+        lab = db.execute("SELECT name FROM laboratories WHERE id = ?", (sample["assigned_lab_id"],)).fetchone()
+
     with db:
         db.execute(
             "UPDATE soil_samples SET sample_status = 'Testing' WHERE id = ?",
@@ -179,6 +266,7 @@ def start_lab_testing(sample_id):
             actor_role=user["role"],
             department="Laboratory Services",
             description=f"Sample {sample['sample_code']} prepared for chemical assay (drying, 2mm sieving, titration).",
+            checkpoint_location=lab["name"] if lab else None,
             details_dict={"sample_code": sample["sample_code"]},
         )
 
@@ -186,6 +274,107 @@ def start_lab_testing(sample_id):
         "status": "success",
         "message": "Sample testing commenced.",
         "sample_status": "Testing",
+    }), 200
+
+
+@lab_bp.route("/samples/<int:sample_id>/eta", methods=["PUT"])
+@lab_staff_required
+def update_sample_report_eta(sample_id):
+    """
+    Allows authorized Lab Staff or Admin to set or update the estimated report-ready
+    date or date range once a sample has been received at the laboratory.
+    """
+    db = get_db()
+    sample = db.execute("SELECT * FROM soil_samples WHERE id = ?", (sample_id,)).fetchone()
+    if not sample:
+        return error_response("NOT_FOUND", "Sample not found.", 404)
+
+    user = g.current_user
+    if user["role"] != "lab_staff":
+        return error_response(
+            "FORBIDDEN",
+            "Only laboratory staff may upload laboratory PDF reports.",
+            403,
+        )
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
+    if sample["sample_status"] not in ("Received", "Testing", "Completed") and not sample["received_at"]:
+        return error_response(
+            "BAD_REQUEST",
+            "Report availability estimate can only be set after the sample is received at the laboratory.",
+            400,
+        )
+
+    data = request.get_json(silent=True) or {}
+    date_start_raw = (data.get("date_start") or "").strip()
+    date_end_raw = (data.get("date_end") or "").strip()
+    eta_status = (data.get("eta_status") or "ESTIMATED").strip().upper()
+    eta_note = (data.get("eta_note") or "").strip()
+
+    if eta_status not in ("ESTIMATED", "DELAYED"):
+        return error_response("VALIDATION_ERROR", "eta_status must be ESTIMATED or DELAYED.", 400)
+
+    if not date_start_raw:
+        return error_response("VALIDATION_ERROR", "Estimated start date (YYYY-MM-DD) is required.", 400)
+
+    try:
+        start_dt = datetime.strptime(date_start_raw, "%Y-%m-%d").date()
+    except ValueError:
+        return error_response("VALIDATION_ERROR", "Invalid date_start format. Use YYYY-MM-DD.", 400)
+
+    if date_end_raw:
+        try:
+            end_dt = datetime.strptime(date_end_raw, "%Y-%m-%d").date()
+        except ValueError:
+            return error_response("VALIDATION_ERROR", "Invalid date_end format. Use YYYY-MM-DD.", 400)
+        if end_dt < start_dt:
+            return error_response("VALIDATION_ERROR", "Estimated end date cannot be earlier than start date.", 400)
+        date_end_clean = end_dt.isoformat()
+    else:
+        date_end_clean = None
+
+    if len(eta_note) > 300:
+        return error_response("VALIDATION_ERROR", "ETA note must be 300 characters or fewer.", 400)
+
+    user = g.current_user
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with db:
+        db.execute(
+            """
+            UPDATE soil_samples
+            SET estimated_report_date_start = ?,
+                estimated_report_date_end = ?,
+                eta_status = ?,
+                eta_note = ?,
+                eta_updated_by = ?,
+                eta_updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                start_dt.isoformat(),
+                date_end_clean,
+                eta_status,
+                eta_note or None,
+                user["id"],
+                now_str,
+                sample_id,
+            ),
+        )
+
+    return jsonify({
+        "status": "success",
+        "message": "Estimated report availability updated.",
+        "eta": {
+            "status": eta_status,
+            "date_start": start_dt.isoformat(),
+            "date_end": date_end_clean,
+            "note": eta_note or None,
+            "updated_at": now_str,
+            "updated_by_name": user["name"],
+            "updated_by_role": user["role"],
+        },
     }), 200
 
 
@@ -230,10 +419,19 @@ def record_test_assay(sample_id):
     if not sample:
         return error_response("NOT_FOUND", "Sample not found.", 404)
 
+    user = g.current_user
+    if user["role"] != "lab_staff":
+        return error_response(
+            "FORBIDDEN",
+            "Only laboratory staff may upload laboratory PDF reports.",
+            403,
+        )
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
     lab_id = sample["assigned_lab_id"] or 1
     ratings = calculate_scientific_ratings(ph, ec, oc, n, p, k)
-
-    user = g.current_user
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     with db:
@@ -242,6 +440,14 @@ def record_test_assay(sample_id):
         if existing_assay:
             if existing_assay["lab_status"] == "Authorized":
                 return error_response("FORBIDDEN", "Authorized laboratory results are locked and cannot be modified.", 403)
+        elif sample["sample_status"] in ("Completed", "Rejected"):
+            return error_response(
+                "CONFLICT",
+                f"Assay measurements cannot be recorded for a sample in '{sample['sample_status']}' status.",
+                409,
+            )
+
+        if existing_assay:
             db.execute(
                 """
                 UPDATE lab_test_assays
@@ -339,6 +545,13 @@ def authorize_assay_report(assay_id):
         )
 
     sample = db.execute("SELECT * FROM soil_samples WHERE id = ?", (assay["sample_id"],)).fetchone()
+    if not sample:
+        return error_response("NOT_FOUND", "Associated sample not found.", 404)
+
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
     appt = db.execute("SELECT * FROM appointments WHERE id = ?", (sample["appointment_id"],)).fetchone()
     farmer = db.execute("SELECT id, name, phone FROM users WHERE id = ?", (appt["farmer_id"],)).fetchone()
 
@@ -377,9 +590,9 @@ def authorize_assay_report(assay_id):
             details_dict={"authorized_by": user["name"], "assay_id": assay_id},
         )
 
-        # Automatically queue physical report dispatch if not already created
+        # Automatically queue physical report dispatch only if PHYSICAL delivery is selected
         dispatch = db.execute("SELECT id FROM report_dispatches WHERE appointment_id = ?", (appt["id"],)).fetchone()
-        if not dispatch:
+        if (appt["report_delivery_preference"] or "PHYSICAL") == "PHYSICAL" and not dispatch:
             # Look up farmer's delivery address
             addr = None
             if appt["delivery_address_id"]:
@@ -430,3 +643,139 @@ def authorize_assay_report(assay_id):
         "lab_status": "Authorized",
         "appointment_status": "Completed",
     }), 200
+
+
+@lab_bp.route("/samples/<int:sample_id>/report", methods=["POST"])
+@lab_staff_required
+def submit_lab_report_pdf(sample_id):
+    """
+    Allows lab staff to upload the completed PDF report for a received sample
+    and submit it for administrator approval (no manual assay entry required).
+    """
+    db = get_db()
+    sample = db.execute("SELECT * FROM soil_samples WHERE id = ?", (sample_id,)).fetchone()
+    if not sample:
+        return error_response("NOT_FOUND", "Sample not found.", 404)
+
+    user = g.current_user
+    if user["role"] != "lab_staff":
+        return error_response(
+            "FORBIDDEN",
+            "Only laboratory staff may upload laboratory PDF reports.",
+            403,
+        )
+    denied = _check_lab_access(user, sample["assigned_lab_id"])
+    if denied:
+        return denied
+
+    if sample["sample_status"] not in ("Received", "Testing", "Completed") and not sample["received_at"]:
+        return error_response(
+            "CONFLICT",
+            "Sample must be marked as received at the laboratory before submitting a report.",
+            409,
+        )
+
+    existing_report = db.execute(
+        "SELECT id, file_path, approval_status FROM reports WHERE appointment_id = ?",
+        (sample["appointment_id"],),
+    ).fetchone()
+    if existing_report and existing_report["approval_status"] == "Approved":
+        return error_response(
+            "CONFLICT",
+            "An approved report already exists for this appointment and cannot be overwritten.",
+            409,
+        )
+
+    meta, err_resp = validate_and_save_pdf_upload(request.files)
+    if err_resp:
+        return err_resp
+
+    lab_notes = str(request.form.get("notes") or "").strip()[:500] or None
+    old_file_path = existing_report["file_path"] if existing_report else None
+
+    try:
+        with db:
+            if existing_report:
+                db.execute(
+                    """
+                    UPDATE reports
+                    SET file_path = ?, original_filename = ?, file_size_bytes = ?, checksum_sha256 = ?,
+                        uploaded_by = ?, uploaded_at = CURRENT_TIMESTAMP,
+                        approval_status = 'Pending_Review', reviewed_by_user_id = NULL,
+                        reviewed_at = NULL, rejection_reason = NULL, lab_notes = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        meta["storage_filename"],
+                        meta["original_filename"],
+                        meta["file_size_bytes"],
+                        meta["checksum_sha256"],
+                        user["id"],
+                        lab_notes,
+                        existing_report["id"],
+                    ),
+                )
+                report_id = existing_report["id"]
+            else:
+                cur = db.execute(
+                    """
+                    INSERT INTO reports (
+                        appointment_id, file_path, original_filename, file_size_bytes,
+                        checksum_sha256, uploaded_by, approval_status, lab_notes
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'Pending_Review', ?)
+                    """,
+                    (
+                        sample["appointment_id"],
+                        meta["storage_filename"],
+                        meta["original_filename"],
+                        meta["file_size_bytes"],
+                        meta["checksum_sha256"],
+                        user["id"],
+                        lab_notes,
+                    ),
+                )
+                report_id = cur.lastrowid
+
+            if sample["sample_status"] == "Received":
+                db.execute("UPDATE soil_samples SET sample_status = 'Testing' WHERE id = ?", (sample_id,))
+
+            record_sample_event(
+                db,
+                sample_id=sample_id,
+                stage_number=10,
+                status="COMPLETED",
+                actor_user_id=user["id"],
+                actor_role=user["role"],
+                department="Quality Assurance",
+                description="Laboratory PDF report uploaded and submitted for administrator approval.",
+                details_dict={"report_id": report_id, "filename": meta["original_filename"]},
+            )
+    except Exception:
+        if os.path.exists(meta["target_path"]):
+            try:
+                os.remove(meta["target_path"])
+            except OSError:
+                pass
+        raise
+
+    if old_file_path and old_file_path != meta["storage_filename"]:
+        old_full = os.path.join(get_reports_dir(), os.path.basename(old_file_path))
+        if os.path.isfile(old_full):
+            try:
+                os.remove(old_full)
+            except OSError:
+                pass
+
+    return jsonify({
+        "status": "success",
+        "message": "PDF report submitted for administrator approval.",
+        "report": {
+            "id": report_id,
+            "appointment_id": sample["appointment_id"],
+            "sample_id": sample_id,
+            "original_filename": meta["original_filename"],
+            "file_size_bytes": meta["file_size_bytes"],
+            "approval_status": "Pending_Review",
+            "lab_notes": lab_notes,
+        },
+    }), 201

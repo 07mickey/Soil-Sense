@@ -322,7 +322,7 @@ def test_transition_pending_to_approved(client, app):
 
 
 def test_transition_pending_to_rejected(client, app):
-    """Pending -> Rejected is allowed."""
+    """Pending -> Rejected is allowed with a mandatory rejection_reason."""
     create_user_direct(app, "Admin One", "+919876543200", role="admin")
     f_id = create_user_direct(app, "Farmer Joy", "+919876543201", role="farmer")
     appt_id = create_appointment_direct(app, f_id, status="Pending")
@@ -330,7 +330,7 @@ def test_transition_pending_to_rejected(client, app):
     csrf = login_user(client, "+919876543200")
     res = client.patch(
         f"/api/admin/appointments/{appt_id}/status",
-        json={"status": "Rejected"},
+        json={"status": "Rejected", "rejection_reason": "Incomplete farm address"},
         headers={"X-CSRF-Token": csrf},
     )
     assert res.status_code == 200
